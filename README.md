@@ -1,0 +1,109 @@
+# Walker Intelligence
+
+A local notification digest for [Walker](https://github.com/abenz1267/walker),
+[Elephant](https://github.com/abenz1267/elephant) and
+[Mako](https://github.com/emersion/mako). Open one menu, scan critical alerts
+first, and drill into a group to preview the original messages.
+
+```text
+Intelligence
+  Alert digest · 7 alerts in 3 groups
+    Critical · Monitor · Failures  ×3
+      Build failed — Timeout · repeated 3 times
+    Calendar · Reminders  ×2
+      Review meeting — In 10 minutes  /  Planning meeting — Tomorrow
+    Forge · Replies  ×2
+      Alex replied — Fixed in the next release  /  Sam replied — Reproduced
+```
+
+These examples are synthetic. The menu reads current Mako notifications and
+retained history. It never dismisses a message or opens links. Select an
+original and press Enter to copy it. Your clipboard manager may retain copies.
+
+## Install with Home Manager
+
+You need a running Mako, Walker and Elephant with the menus provider enabled.
+Add an input to your flake.
+
+```nix
+inputs.walker-intelligence = {
+  url = "github:kshillingstad/walker-intelligence";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+Import the module in your Home Manager configuration. The example assumes
+`inputs` is in scope and Hyprland is configured by Home Manager.
+
+```nix
+{
+  imports = [inputs.walker-intelligence.homeManagerModules.default];
+  programs.walker-intelligence.enable = true;
+  wayland.windowManager.hyprland.extraConfig = ''
+    bind = SUPER, I, exec, walker -m menus:intelligence
+  '';
+}
+```
+
+Apply your configuration and restart Elephant and Walker if they were already
+running. You can also launch with `walker-intelligence`. To add the menu to
+an existing Elephant hub, set `programs.walker-intelligence.parent = "hub";`
+and add a hub entry with `submenu = "intelligence"`.
+
+For a one-column layout, merge these settings into Walker's config.toml.
+Retain existing sections and bindings.
+
+```toml
+[columns]
+"menus:intelligence" = 1
+"menus:alert-groups" = 1
+"menus:alert-messages" = 1
+
+[providers.actions]
+"menus:alert-groups" = [
+  { action = "menus:parent", label = "back", bind = "Escape", after = "Nothing" },
+]
+"menus:alert-messages" = [
+  { action = "copy", label = "copy", default = true, bind = "Return", after = "Close" },
+  { action = "menus:parent", label = "back", bind = "Escape", after = "Nothing" },
+]
+```
+
+Try the text digest directly with a running Mako session.
+
+```sh
+nix run github:kshillingstad/walker-intelligence -- digest
+```
+
+## How it works
+
+- Groups are keyed by critical urgency, application and event type. English
+  patterns identify failures, recoveries, reminders, replies and other events.
+  Fallback groups use the supplied category or general activity. Unrelated
+  notifications can share a group, especially for browsers and chat apps.
+- The digest collapses duplicates and extracts short excerpts, including the
+  latest event and a distinct example. It does not generate new claims.
+- Optional local embeddings select a representative second excerpt near the
+  group center. Up to 12 distinct excerpts per group are considered. The
+  model is never required to open the menu.
+- Mako owns the history. The ranker polls every 15 seconds while a local model
+  socket exists. It keeps excerpts and vectors in process memory and writes
+  only hashed selections in the user runtime directory. Menus and previews
+  expose notification text to the local launcher. No cloud service is used.
+
+## Optional iGPU examples
+
+See [Intel and AMD setup](examples/README.md). If a compatible llama.cpp server
+already runs, simply set `programs.walker-intelligence.embeddingSocket` to its
+Unix socket path relative to `$XDG_RUNTIME_DIR`. This starts the ranker without
+starting another model. The standalone CLI uses the default digest unless
+`INTELLIGENCE_SOCKET` points at that socket.
+
+## Development
+
+```sh
+python3 -m unittest -v
+nix flake check
+```
+
+Tested with Elephant 2.22 and Walker 2.17 on Linux. MIT licensed.
