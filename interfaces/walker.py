@@ -27,8 +27,9 @@ def choose(command, prompt, labels):
 
 
 class Flows:
-    def __init__(self, command, clients, active, read, records, search, save, menu, ready, allow_read=lambda: True):
+    def __init__(self, command, clients, active, read, records, search, save, menu, ready, allow_read=lambda: True, present=None):
         self.allow_read = allow_read
+        self.present = present
         self.command, self.clients, self.active = command, clients, active
         self.read, self.records, self.search = read, records, search
         self.save, self.menu, self.ready = save, menu, ready
@@ -41,9 +42,13 @@ class Flows:
     def notify(self, message):
         self.command("notify-send", "Intelligence", message)
 
-    def review(self, text, can_save):
+    def review(self, text, can_save, app=""):
         if not text:
             return self.notify("No readable text or capture cancelled")
+        if self.present:
+            if self.ready():
+                return self.present(text, app, self.save if can_save else None, self.search, self.ready)
+            return
         signal = excerpt(text)
         related = [r for r in self.search(signal) if r[3] != text][:5]
         options = [f"Copy full text · {signal}"]
@@ -89,9 +94,9 @@ class Flows:
         if i is None:
             return
         if i < len(rows):
-            return self.review(rows[i][2], rows[i][0] == "screenshot")
+            return self.review(rows[i][2], rows[i][0] == "screenshot", rows[i][0])
         win = wins[i - len(rows)]
         if not focus(win, self.clients, self.active, self.command):
             return self.notify("Window changed or closed")
         if name == "understand" and self.ready() and self.allow_read():
-            self.review(self.read(win), True)
+            self.review(self.read(win), True, win["class"])

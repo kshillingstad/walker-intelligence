@@ -111,3 +111,9 @@ Tested with Elephant 2.22 and Walker 2.17 on Linux. MIT licensed.
 ## Desktop workflows
 
 See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the experimental Python adapters, downstream integration and rollout. The default module still installs the notification experience.
+
+### Understand a window
+
+The optional GTK4 review panel shows a short local interpretation, a suggested next step, and the lines that support it. Expand the captured text to check OCR or search related memory on demand. The initial analysis uses rules and excerpts. It can misinterpret logs, quoted errors and noisy captures. Nothing in the window runs as a command.
+
+For desktop adapters, pass `interfaces.review.show` as the `present` callback of `interfaces.walker.Flows`. It requires PyGObject, GTK4 and wl-copy. To offer **Think deeper**, bind the optional `port` argument to a dedicated local Ollama server with cloud features disabled. Leave it unset to hide the action. Choose an installed model and click **Run locally** to send the captured text to that server. No images, memory matches or other windows are included. The provider asks for five minutes of idle residency and skips requests when it detects a different loaded model. It does not install models or reserve VRAM.

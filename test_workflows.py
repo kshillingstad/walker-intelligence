@@ -63,3 +63,14 @@ class WorkflowTest(unittest.TestCase):
             flows.run("resume")
         read.assert_called_once_with(win)
         self.assertEqual(focus_window.call_count, 2)
+
+    def test_review_opens_before_related_search(self):
+        present, save, search = Mock(), Mock(), Mock()
+        flows = Flows(Mock(), Mock(), Mock(), Mock(), Mock(), search, save, Mock(),
+                      lambda: True, present=present)
+        flows.review("sample output", True, "Terminal")
+        self.assertEqual(present.call_args.args[:3], ("sample output", "Terminal", save))
+        search.assert_not_called()
+        save.assert_not_called()
+        flows.review("saved text", False)
+        self.assertIsNone(present.call_args.args[2])
