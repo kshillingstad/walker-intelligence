@@ -27,7 +27,8 @@ def choose(command, prompt, labels):
 
 
 class Flows:
-    def __init__(self, command, clients, active, read, records, search, save, menu, ready):
+    def __init__(self, command, clients, active, read, records, search, save, menu, ready, allow_read=lambda: True):
+        self.allow_read = allow_read
         self.command, self.clients, self.active = command, clients, active
         self.read, self.records, self.search = read, records, search
         self.save, self.menu, self.ready = save, menu, ready
@@ -64,11 +65,15 @@ class Flows:
     def run(self, name):
         if name == "flows":
             choices = ["understand", "resume", "screenshots", "search"]
-            i = self.pick("Run a flow", ["Understand a window", "Resume work",
-                                         "Review screenshots", "Search memory"])
+            labels = ["Understand a window", "Resume work", "Review screenshots", "Search memory"]
+            if not self.allow_read():
+                choices, labels = choices[1:], labels[1:]
+            i = self.pick("Run a flow", labels)
             if i is None:
                 return
             name = choices[i]
+        if name == "understand" and not self.allow_read():
+            return self.notify("OCR disabled")
         if name == "search":
             return self.menu()
         wins = [] if name == "screenshots" else self.clients()
@@ -88,5 +93,5 @@ class Flows:
         win = wins[i - len(rows)]
         if not focus(win, self.clients, self.active, self.command):
             return self.notify("Window changed or closed")
-        if name == "understand" and self.ready():
+        if name == "understand" and self.ready() and self.allow_read():
             self.review(self.read(win), True)
