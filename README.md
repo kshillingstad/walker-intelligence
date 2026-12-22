@@ -110,7 +110,11 @@ Tested with Elephant 2.22 and Walker 2.17 on Linux. MIT licensed.
 
 ## Desktop workflows
 
-See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the experimental Python adapters, downstream integration and rollout. The default module still installs the notification experience.
+The default module installs the notification experience. Optional desktop workflows currently need a downstream adapter.
+
+- [Delivery roadmap](https://github.com/kshillingstad/walker-intelligence/issues/1) tracks five milestones, starting with a headless CLI for investigating build failures.
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) describes the proposed commands, data lifetimes, permission boundaries and release checks.
+- [Experiments](docs/EXPERIMENTS.md) explores chat handoffs, last-success comparisons, screenshot-to-source navigation and other ideas outside the release plan.
 
 ### Understand a window
 
