@@ -107,3 +107,7 @@ nix flake check
 ```
 
 Tested with Elephant 2.22 and Walker 2.17 on Linux. MIT licensed.
+
+## Desktop workflows
+
+See the [implementation plan](docs/IMPLEMENTATION_PLAN.md) for the experimental Python adapters, downstream integration and rollout. The default module still installs the notification experience.
