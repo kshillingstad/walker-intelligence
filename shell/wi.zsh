@@ -60,6 +60,7 @@ if [[ -o interactive && -o zle && -z ${_wi_loaded-} ]]; then
     [[ $word == [A-Za-z0-9][A-Za-z0-9._+-]# && ${#word} -le 64 ]] || return 1
     case $word in sudo|doas|command|exec|noglob|nocorrect|time|builtin|env|coproc) return 1 ;; esac
     whence -w -- $word >/dev/null 2>&1 && return 1
+    [[ $word == *.* ]] && (( $+saliases[${word:e}] )) && return 1
     if [[ -o autocd || -o cdablevars ]]; then
       [[ -e $word || -n ${nameddirs[$word]-} || -n ${(P)word-} ]] && return 1
       local d

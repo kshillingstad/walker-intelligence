@@ -116,7 +116,7 @@ Evidence · stdin
 `wi explain build.log` reads one file. Use `2>&1 |` to include error output. The pipeline's status is `wi`'s: use `${pipestatus[1]}` in Zsh or `set -o pipefail` for the original command's.
 
 - The first specific diagnostic wins over a later generic failure line. Nix, Python, Cargo and systemd journal output have their own rules. A build that succeeded with warnings is reported as such, and input with nothing to point at says so and exits 1.
-- Evidence keeps original line numbers. Terminal escapes are removed, and likely secrets (tokens, keys, passwords, credentials in URLs, private keys) are replaced with `[redacted]` before anything is printed.
+- Evidence keeps original line numbers. Terminal escapes are removed, and likely secrets (tokens, keys, passwords, credentials in URLs, private keys) are replaced with `[redacted]` before anything is printed. Redaction is pattern-based and best effort: read the output before sharing it.
 - Input is bounded. Beyond 8 MiB the first and last 1 MiB are analysed, the rest of the stream is still read so the producer is not interrupted, and a warning gives the omitted amount.
 - Nothing is stored and no model is used. `--deep` sends the redacted evidence, at most 3,200 characters, to the configured local Ollama model and shows its reading as unverified text.
 - The next step is a suggestion. `wi` never runs it.

@@ -473,7 +473,8 @@ def text(result, style):
 
 def parser():
     p = argparse.ArgumentParser(prog="wi explain", description="Explain a piped log or one file: what failed, the evidence and "
-                                "one next check. Read-only; nothing is run, stored or sent.", epilog=EPILOG,
+                                "one next check. Read-only; nothing is run, stored or sent. Likely secrets are "
+                                "replaced before output; that is best effort, so check before sharing.", epilog=EPILOG,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("file", nargs="?", help="a log file; omit or use - to read standard input")
     p.add_argument("--json", action="store_true", help="print one JSON value instead of text")

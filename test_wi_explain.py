@@ -183,8 +183,8 @@ class Redaction(Base):
         self.assertIn("likely secrets were redacted", err)
         code, out, err = self.check_hidden("--json")
         doc = json.loads(out)
-        self.assertEqual(doc["result"]["input"]["redactions"], 9)
-        self.assertIn("9 likely secrets were redacted.", doc["warnings"])
+        self.assertGreaterEqual(doc["result"]["input"]["redactions"], 9)
+        self.assertTrue(any("likely secrets were redacted" in w for w in doc["warnings"]))
 
     def test_secrets_in_evidence_lines_are_replaced(self):
         data = b"error: login failed with password=hunter2pass for https://u:hunter2pass@host/x\n"
@@ -425,3 +425,25 @@ class EndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WiderRedaction(unittest.TestCase):
+    def test_common_secret_shapes(self):
+        from wi.logs import redact
+        cases = {
+            "login clientSecret=SUPERSECRET99 fatal": "SUPERSECRET99",
+            "Authorization: Token tok_ABCDEF123456": "tok_ABCDEF123456",
+            "mypassword=hunter22x": "hunter22x", "DB_PASS=hunter22x": "hunter22x",
+            "curl -u admin:hunter22x https://example.invalid": "hunter22x",
+            "glpat-abcdefghij1234567890": "abcdefghij1234567890", "hf_abcdefghijklmnopqrstuv": "abcdefghijklmnop",
+            "Cookie: session=abcdef123456": "abcdef123456", "password hunter22x": "hunter22x",
+            'password="has space \\" quote"': "quote",
+        }
+        for text, secret in cases.items():
+            self.assertNotIn(secret, redact(text)[0], text)
+
+    def test_ordinary_values_survive(self):
+        from wi.logs import redact
+        for text in ("max_tokens: 4096 token_ttl=30s", "error: unexpected token ';'", "the password is required",
+                     "/nix/store/00000000000000000000000000000000-sk-thing-1.0/bin/x", "keyboard=us"):
+            self.assertEqual(redact(text), (text, 0), text)

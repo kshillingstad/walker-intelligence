@@ -18,7 +18,7 @@ SAFE_VALUE = re.compile(r"\[redacted\]|[$<{%*]|(?:true|false|null|none|yes|no|re
 
 def _assignment(m):
     value = m["value"].strip("\"'")
-    if len(value) < 4 or SAFE_VALUE.match(value):
+    if len(value) < 4 or SAFE_VALUE.match(value) or re.fullmatch(r"[\d.,]+[a-zA-Z%]{0,3}", value):   # counts and sizes
         return m[0]
     return m["key"] + m["sep"] + REDACTED
 
@@ -35,12 +35,23 @@ REDACTIONS = (
     (("AKIA", "ASIA"), re.compile(r"(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])"), REDACTED),
     (("xox",), re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"), REDACTED),
     (("sk-",), re.compile(r"(?<![\w-])sk-[A-Za-z0-9_-]{20,}"), REDACTED),
+    (("glpat-", "npm_", "AIza", "hf_", "sk_live_", "sk_test_", "rk_live_", "pypi-", "dop_v1_"),
+     re.compile(r"(?<![A-Za-z0-9])(?:glpat-[\w-]{16,}|npm_[A-Za-z0-9]{20,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{20,}"
+                r"|[sr]k_(?:live|test)_[A-Za-z0-9]{12,}|pypi-[\w-]{20,}|dop_v1_[a-f0-9]{20,})"), REDACTED),
     (("eyJ",), re.compile(r"\beyJ[\w-]{6,}\.eyJ[\w-]{6,}\.[\w-]*"), REDACTED),
     (("earer", "asic"), re.compile(r"\b(Bearer|Basic)([ \t]+)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1\2" + REDACTED),
-    (("://",), re.compile(r"(\b[A-Za-z][\w+.-]*://)[^/\s:@]*:[^/\s@]+@"), r"\1" + REDACTED + "@"),
-    (("password", "passwd", "secret", "token", "api_key", "api-key", "apikey", "access_key", "access-key", "private_key"),
-     re.compile(r"(?P<key>(?<![A-Za-z])(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)(?:[_-]\w+)?)"
-                r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)(?P<value>\"[^\"\n]*\"|'[^'\n]*'|[^\s\"',;&]+)", re.I), _assignment),
+    (("://",), re.compile(r"(\b[A-Za-z][\w+.-]*://)[^/\s:@]*:[^/\s@]*@"), r"\1" + REDACTED + "@"),
+    (("authorization", "cookie", "x-api-key", "x-auth-token"),
+     re.compile(r"\b((?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)([\"']?[ \t]*[:=][ \t]*)[^\n]+", re.I),
+     r"\1\2" + REDACTED),
+    ((" -u ", "--user "), re.compile(r"((?:^|\s)(?:-u|--user)[ =])[^\s:]+:[^\s]+"), r"\1" + REDACTED),
+    # The key may be part of a longer name (clientSecret, DB_PASS, my_password) and the value may be quoted.
+    (("pass", "pwd", "secret", "token", "key", "credential"),
+     re.compile(r"(?P<key>[A-Za-z0-9_.-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|api[_-]?key|access[_-]?key|"
+                r"private[_-]?key|auth[_-]?key|signing[_-]?key)[A-Za-z0-9_.-]*)"
+                r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)(?P<value>\"(?:[^\"\\\n]|\\.)*\"?|'[^'\n]*'?|[^\s\"',;&]+)", re.I), _assignment),
+    (("password ", "passwd ", "passphrase "),
+     re.compile(r"\b(pass(?:word|wd|phrase)(?: is| was)?[ \t]+)(?![:=\[])(?=\S*\d|\S*[^\w\s])(\S{6,})", re.I), r"\1" + REDACTED),
     (("--",), re.compile(r"(--[\w-]*(?:password|token|secret|api-key)[ =])(?!\[redacted\])[^\s\-][^\s]*", re.I), r"\1" + REDACTED),
 )
 

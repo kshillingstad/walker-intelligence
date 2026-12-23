@@ -46,7 +46,8 @@ def main(argv=None):
         print(f"wi {__version__}")
         return 0
     if name not in COMMANDS:
-        sys.stderr.write(f"wi: unknown command “{name[:40]}”\n\n" + usage())
+        from wi.render import clean
+        sys.stderr.write(f"wi: unknown command “{clean(name[:40], True)}”\n\n" + usage())
         return USAGE
     try:
         module = importlib.import_module(COMMANDS[name][0])

@@ -61,6 +61,14 @@ class RenderTest(unittest.TestCase):
         text = render.render_result(result, render.Style(False))
         self.assertNotRegex(text, r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 
+    def test_reordering_and_invisible_characters_are_removed(self):
+        self.assertEqual(render.clean("a\u202eb\u200bc\u2066d\ufeff"), "abcd")
+        out = io.StringIO()
+        from wi.result import emit, envelope
+        emit(envelope("x", {"name": "a\u202eb\x9bc"}, ["w\x85"]), True, stdout=out)
+        self.assertNotRegex(out.getvalue(), "[\x7f-\x9f\u202e]")
+        self.assertEqual(json.loads(out.getvalue())["result"]["name"], "a\u202eb\x9bc")
+
     def test_table_alignment(self):
         rows = [{"name": "a", "port": 80}, {"name": "long-name", "port": 8080}]
         lines = render.table(COLUMNS, rows, render.Style(False))
@@ -110,6 +118,14 @@ class IntentTest(unittest.TestCase):
             self.assertTrue(intent.changes_state(intent.normalize(text)), text)
         for text in ("what containers are restarting", "which service failed to start", "show demo rows"):
             self.assertFalse(intent.changes_state(intent.normalize(text)), text)
+
+    def test_scope_wi_cannot_honour_is_refused(self):
+        for text in ("failed services on host prod", "disk space on my server", "biggest directories in /var/log",
+                     "show demo rows over ssh", "list failed units and restart them", "demo rows for root@example"):
+            self.assertTrue(intent.unsupported(intent.normalize(text)), text)
+        for text in ("show demo rows", "how much disk space is left on this machine", "what's on port 8080",
+                     "what changed in git since yesterday", "find the biggest directories here"):
+            self.assertEqual(intent.unsupported(intent.normalize(text)), "", text)
 
     def test_generic_followups(self):
         cases = {"show me the underlying command": "command", "what command did you run": "command",
@@ -280,6 +296,17 @@ class QueryFlowTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.ask("forget that")[0], 0)
         self.assertEqual(self.ask("show me the underlying command")[0], 1)
+
+    def test_refresh_respects_a_query_disabled_since(self):
+        self.ask("demo rows")
+        code, _, err = self.ask("refresh", env={"WI_ENABLE": ""})
+        self.assertEqual((code, len(self.calls)), (3, 1))
+        self.assertIn("no longer enabled", err)
+
+    def test_other_machines_and_paths_run_nothing(self):
+        for text in ("demo rows on the prod server", "demo rows in /var/log", "demo rows and delete them"):
+            self.assertEqual(self.ask(text)[0], 2, text)
+        self.assertEqual(self.calls, [])
 
     def test_snapshot_is_scoped_to_session_target_and_flag(self):
         self.ask("demo rows")

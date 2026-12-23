@@ -7,7 +7,8 @@ from wi.registry import Arg, Operation
 from wi.result import FAILURE, USAGE, WiError
 
 # Plain log and status only: no pager, no signature check (runs gpg), no fsmonitor hook, no index lock.
-GIT = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.pager=cat"]
+GIT = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.pager=cat",
+       "-c", "log.showSignature=false"]
 SINCE = r"today|yesterday|last week|last month|\d{1,3} (?:hours?|days?|weeks?)"
 FIXED = {"today": "midnight", "yesterday": "yesterday.midnight", "last week": "1.week.ago", "last month": "1.month.ago"}
 LOG_FORMAT = "--pretty=format:%h%x09%ad%x09%an%x09%s"
@@ -15,14 +16,16 @@ SUBJECT = 70
 
 
 def since_words(question):
-    """Reduce free words to one phrase of the closed vocabulary. Anything unclear means yesterday."""
+    """Reduce free words to one phrase of the closed vocabulary. No span means yesterday; an unknown one is refused."""
     if hit := re.search(r"\b(?:last|past|previous) (\d{1,3}) (hour|day|week)s?\b|\b(\d{1,3}) (hour|day|week)s? ago\b", question):
         number, unit = (hit.group(1), hit.group(2)) if hit.group(1) else (hit.group(3), hit.group(4))
         return {"since": f"{int(number)} {unit}{'' if int(number) == 1 else 's'}"}
+    if re.search(r"\d|\byears?\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b", question):
+        return {"since": "unsupported"}
     for words, value in (("week", "last week"), ("month", "last month"), ("today", "today"), ("yesterday", "yesterday")):
         if re.search(rf"\b{words}\b", question):
             return {"since": value}
-    return {"since": "yesterday"}
+    return {"since": "unsupported" if re.search(r"\bsince\b", question) else "yesterday"}
 
 
 def git_since(value):

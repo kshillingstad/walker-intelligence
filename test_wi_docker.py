@@ -200,7 +200,7 @@ class Refine(unittest.TestCase):
     def test_empty_filter_is_a_result(self):
         view = self.refine("what's using port 1234", self.result)
         self.assertEqual(view["rows"], [])
-        self.assertEqual(view["empty"], "No published binding matches port 1234.")
+        self.assertTrue(view["empty"].startswith("No published binding matches port 1234. This covers Docker only."))
         self.assertIn("No published binding matches", render.render_result(view, render.Style()))
 
     def test_unrecognised_returns_none(self):

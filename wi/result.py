@@ -1,8 +1,11 @@
 """Version 1 result envelope, typed errors and exit codes shared by every command."""
 import json
+import re
 import sys
 
 VERSION = 1
+# JSON may carry untrusted text. These stay data but must not reach a terminal raw.
+UNSAFE = re.compile("[\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 OK, NO_ANSWER, USAGE, UNAVAILABLE, FAILURE, INTERRUPTED = 0, 1, 2, 3, 4, 130
 
 
@@ -29,8 +32,8 @@ def emit(value, as_json, text="", style=None, stdout=None, stderr=None):
     """Write one JSON value, or text with warnings and errors on stderr. Return nothing."""
     stdout, stderr = stdout or sys.stdout, stderr or sys.stderr
     if as_json:
-        json.dump(value, stdout, indent=2, ensure_ascii=False)
-        stdout.write("\n")
+        text = json.dumps(value, indent=2, ensure_ascii=False)
+        stdout.write(UNSAFE.sub(lambda m: f"\\u{ord(m[0]):04x}", text) + "\n")
         return
     if text:
         stdout.write(text.rstrip("\n") + "\n")

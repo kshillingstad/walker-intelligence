@@ -69,6 +69,8 @@ def followup(kind, snap, op, ops, ctx, session, as_json):
         sys.stderr.write("Cleared the last result.\n")
         return OK
     if kind == "refresh":
+        if not config.enabled(config.load(), op.name):
+            raise WiError("not_enabled", f"{op.name} is no longer enabled.", f"Enable it with: wi enable {op.name}", UNAVAILABLE)
         return execute(op, op.validate(snap["args"]), "follow-up", ctx, session, as_json)
     if kind == "json":
         emit(envelope(op.name, current, (), None, meta), True)
@@ -118,6 +120,8 @@ def answer(args, ctx=None, env=None):
     if not kind and intent.changes_state(question):
         raise WiError("read_only", "wi answers questions. It does not start, stop or change anything.",
                       "Ask what you want to see, or run the command yourself.", USAGE)
+    if not kind and (reason := intent.unsupported(question)):
+        raise WiError("unsupported_scope", reason, "Run the query where the data lives, or use the command yourself.", USAGE)
     found, tied = intent.match(question, ops)
     method = "rules"
     if not found and not tied and not kind:

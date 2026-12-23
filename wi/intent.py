@@ -11,6 +11,12 @@ CHANGES = re.compile(r"^(?:stop|start|restart|reload|kill|terminate|remove|rm|de
                      r"install|uninstall|upgrade|update|reboot|shutdown|poweroff|enable|disable|mount|unmount|"
                      r"umount|format|chmod|chown|mv|move|rename|push|commit|merge|reset|revert|deploy|run|exec|"
                      r"execute|create|make|build|pull|clean|free up|fix)\b")
+# Qualifiers no query can honour. Answering anyway would report on the wrong machine or directory.
+ELSEWHERE = re.compile(r"\b(?:on|at|from|in|inside|for) (?:my |the |our |a )?(?:remote |other |another )?"
+                       r"(?:hosts?|servers?|clusters?|vms?|nodes?|prod(?:uction)?|staging|kubernetes|k8s|pods?)\b"
+                       r"|\b(?:over|via|through) ssh\b|\bremote(?:ly)?\b|\w@[\w.-]+")
+PATHS = re.compile(r"(?:^| )(?:~|\.{1,2})?/[\w.+-]")
+AND_CHANGE = re.compile(r"\b(?:and|then|, ?)(?: then)?(?: please)? (?:" + CHANGES.pattern[5:-3] + r")\b")
 GENERIC = (
     ("command", r"\b(?:underlying|exact|actual|shell)? ?commands?\b.*\b(?:that|this|it|ran|run|used|use|behind)\b|"
                 r"^(?:show|what|which|print|reveal|give)\b.*\bcommands?$|^how did you (?:get|do) (?:that|this|it)$|^command$"),
@@ -37,6 +43,17 @@ def normalize(text):
 
 def changes_state(question):
     return bool(CHANGES.match(question))
+
+
+def unsupported(question):
+    """Why a question cannot be answered as asked, or an empty string."""
+    if AND_CHANGE.search(question):
+        return "wi answers questions. It does not start, stop or change anything."
+    if ELSEWHERE.search(question):
+        return "wi reads this machine only."
+    if PATHS.search(question):
+        return "Queries read the current directory. Change into the directory and ask again."
+    return ""
 
 
 def generic_followup(question):

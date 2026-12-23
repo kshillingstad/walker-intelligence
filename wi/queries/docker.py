@@ -214,7 +214,9 @@ def ports_result(where, rows, exposed, host_network, f=None):
               "columns": [{"key": "binding", "label": "HOST BINDING"}, {"key": "container", "label": "CONTAINER"},
                           {"key": "target", "label": "TARGET", "align": "right"}],
               "rows": shown, "sections": sections, "host_network": host_network, "filtered": bool(f),
-              "empty": f"No published binding matches {', '.join(labels)}." if f else
+              "empty": (f"No published binding matches {', '.join(labels)}." + (
+                  " This covers Docker only. Ask “which process is listening on port N” for host sockets."
+                  if any(l.startswith("port ") for l in labels) else "")) if f else
                        "No running container publishes a port.",
               "notes": [f"{render.clean(n, True)} uses host networking; its ports are not listed here." for n in names]}
 

@@ -30,6 +30,11 @@ STATES = {"cached": "already in store", "download": "will download first", "buil
 ENABLE = "Enable programs.nix-index or nix-index-database to get package suggestions."
 
 
+def join(argv):
+    """shlex.join, except that a flake reference such as nixpkgs#name is not quoted: # only starts a comment at a word's start."""
+    return " ".join(a if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.:/+-]*#[A-Za-z0-9_.+-]+", a) else shlex.quote(a) for a in argv)
+
+
 def listing(env):
     """Executable-looking names on PATH, first directory wins. Names only; no file is opened."""
     seen = {}
@@ -241,7 +246,7 @@ def analyse(name, args, deps, network=True):
 def public(result):
     """The JSON shape: no internal `prefix`, command text quoted with shlex."""
     items = [{"kind": c["kind"], "label": c["label"], "attribute": c["attribute"], "state": c["state"],
-              "command": c["command"], "text": shlex.join(c["command"])} for c in result["candidates"]]
+              "command": c["command"], "text": join(c["command"])} for c in result["candidates"]]
     return dict(result, candidates=items)
 
 
@@ -252,7 +257,7 @@ def text(result, style):
     if not c:
         return render.heading([result["name"], "not found"], style) + "\n\nNo typo or package suggestion."
     first = c[0]
-    lines = [render.heading(first["label"].split(" · "), style), "", style.dim("$ ") + shlex.join(first["command"])]
+    lines = [render.heading(first["label"].split(" · "), style), "", style.dim("$ ") + join(first["command"])]
     if first["state"] in ("download", "build"):
         lines += ["", f"Running it will {'build' if first['state'] == 'build' else 'download'} the package first."]
     others = [x for x in c[1:] if x["kind"] != "shell"]
@@ -262,7 +267,7 @@ def text(result, style):
     for x in others:
         lines.append("Also " + ("provided by " + x["command"][2] if x["kind"] == "run" else "possible: " + x["command"][0]))
     if shell:
-        lines.append("Temporary shell: " + shlex.join(shell["command"]))
+        lines.append("Temporary shell: " + join(shell["command"]))
     if first["kind"] != "typo" or shell:
         lines.append(style.dim("Nothing is installed. Store paths may stay cached after the command exits."))
     return "\n".join(lines)
