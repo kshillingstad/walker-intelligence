@@ -44,18 +44,34 @@ Begin with two explicitly supplied build reports. Compare only matching targets 
 
 ## Combinations worth exploring
 
+[Track the three walkthroughs in #51](https://github.com/kshillingstad/walker-intelligence/issues/51). Compare assisted and manual steps, including the cases where the assistant should stop.
+
 **From a screenshot to a fix.** A developer selects an error in a browser screenshot. Source matching finds the component. The last-success comparison highlights a dependency change. A saved recipe suggests a read-only verification step. Keep the evidence and confidence of each step visible. Stop if the match is ambiguous.
 
 **From two agents to one review.** When two checkouts touch the same behavior, create a short handoff showing each change, conflicting assumptions and checks still missing. The reviewer decides who should own the integration. No agent receives a message automatically.
 
 **A question you can leave running.** Review a difficult question, set a deadline and let it wait for spare GPU capacity. On return, show the answer only if the selected revision is still current. If it changed, offer to rebuild the evidence first.
 
-## What would earn another ticket?
+## Five checks before switching tasks
 
-- **Do I actually need to switch?** Compare a selected Nix configuration, its lock file, the activated generation and the running user service. A report might say “The new package is active. The panel still points to the previous store path.” Test against three cases that look identical on screen — an old pin, a built but inactive generation and a stale process. Show the first verified mismatch or the missing evidence. Never switch or restart anything automatically.
-- **Only interrupt me when I am the blocker.** A finished build can wait. An agent waiting for a decision, an expiring approval or an unresolved conflict may deserve attention. Try a manually supplied event list first and count false interruptions.
-- **Why did we choose this setting?** Select a line in Vim and find the commit, runbook or saved decision that explains the tradeoff. Show how the setting has changed since that decision. Test with a deliberate revert and an undocumented default. A history of edits alone cannot tell you why someone made them.
-- **Tell me what will disappear if I close this workspace.** An explicit pre-close check could show unsaved notes, uncommitted paths, foreground jobs and temporary evidence nearing expiry. It must distinguish verified state from unknown state and avoid closing anything.
-- **Show the meaningful difference between two screenshots.** Compare two selected settings panels or dashboards, suppress moving timestamps and highlight the changed value or missing control. A useful first test is a pair of synthetic screenshots with one deliberate change and several irrelevant ones.
+- [Do I actually need to switch?](https://github.com/kshillingstad/walker-intelligence/issues/32) Compare a selected Nix configuration, its lock file, the activated generation and the running user service. A report might say “The new package is active. The panel still points to the previous store path.” Test against three cases that look identical on screen — an old pin, a built but inactive generation and a stale process. Show the first verified mismatch or the missing evidence. Never switch or restart anything automatically.
+- [Only interrupt me when I am the blocker.](https://github.com/kshillingstad/walker-intelligence/issues/33) A finished build can wait. An agent waiting for a decision, an expiring approval or an unresolved conflict may deserve attention. Try a manually supplied event list first and count false interruptions.
+- [Why did we choose this setting?](https://github.com/kshillingstad/walker-intelligence/issues/34) Select a line in Vim and find the commit, runbook or saved decision that explains the tradeoff. Show how the setting has changed since that decision. Test with a deliberate revert and an undocumented default. A history of edits alone cannot tell you why someone made them.
+- [Tell me what will disappear if I close this workspace.](https://github.com/kshillingstad/walker-intelligence/issues/35) An explicit pre-close check could show unsaved notes, uncommitted paths, foreground jobs and temporary evidence nearing expiry. It must distinguish verified state from unknown state and avoid closing anything.
+- [Show the meaningful difference between two screenshots.](https://github.com/kshillingstad/walker-intelligence/issues/36) Compare two selected settings panels or dashboards, suppress moving timestamps and highlight the changed value or missing control. A useful first test is a pair of synthetic screenshots with one deliberate change and several irrelevant ones.
+
+## Keep the task in front of you
+
+Try this sequence with a synthetic build log. Start with an editor selection, then run the same scenario over SSH with selected input. Measure how often the user must reselect evidence, repeat a question or move to a different app.
+
+1. [Select a traceback](https://github.com/kshillingstad/walker-intelligence/issues/40) and [ask from the launcher](https://github.com/kshillingstad/walker-intelligence/issues/37). If speaking is easier, [dictate a draft](https://github.com/kshillingstad/walker-intelligence/issues/46) and correct it before submission.
+2. [Inspect the attached evidence](https://github.com/kshillingstad/walker-intelligence/issues/38). Ask “Why did this fail?” Then [narrow the question](https://github.com/kshillingstad/walker-intelligence/issues/39) to the second failure. The selected lines should stay visible.
+3. [Offer a few relevant next actions](https://github.com/kshillingstad/walker-intelligence/issues/42). For example, [compare two selected guides against the checked-out version](https://github.com/kshillingstad/walker-intelligence/issues/47) or [inspect a command before accepting it](https://github.com/kshillingstad/walker-intelligence/issues/48).
+4. [Draft an issue](https://github.com/kshillingstad/walker-intelligence/issues/41) or [extract a checklist](https://github.com/kshillingstad/walker-intelligence/issues/44). [Edit intermediate results](https://github.com/kshillingstad/walker-intelligence/issues/43) before the next step. Leave a [reminder for the next project visit](https://github.com/kshillingstad/walker-intelligence/issues/45) if the work needs to wait.
+5. Inspect [what was used and retained](https://github.com/kshillingstad/walker-intelligence/issues/49). Keep a [shortcut for the steps](https://github.com/kshillingstad/walker-intelligence/issues/50) without keeping this log or the original approvals. Escape should return to the source.
+
+The interaction references include [Siri AI’s onscreen follow-ups (beta)](https://support.apple.com/guide/mac-help/siri-ai-mac-screen-iphmk4p88mkuky/mac), [Spotlight actions](https://support.apple.com/guide/mac-help/mchl4953dfeb/mac) and [reviewing model output in Shortcuts](https://support.apple.com/guide/shortcuts-mac/use-apple-intelligence-in-shortcuts-mchl91750563/mac). For these experiments, evidence stays local and temporary by default. A follow-up can narrow a selection but must ask before adding new sources.
+
+## Deciding what ships
 
 Promote an experiment when it saves a repeatable step, handles a realistic failure case and makes the required data and permissions clear. Record the trial result in the linked issue. Leave the rest outside milestone progress.
