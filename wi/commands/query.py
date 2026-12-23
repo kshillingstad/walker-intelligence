@@ -50,6 +50,8 @@ def show(op, result, as_json, warnings, meta):
 
 
 def execute(op, args, method, ctx, session, as_json):
+    if method in ("embedding", "ollama"):       # say so when a model, not a rule, chose the query
+        ctx.warn(f"Interpreted as {op.name}: {op.purpose}")
     result = op.run(args, ctx)
     commands = ctx.commands or op.commands(args)
     target = op.target(args, ctx) if op.target else ""

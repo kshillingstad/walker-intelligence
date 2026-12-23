@@ -59,9 +59,8 @@ def models(port):
     return sorted(set(result))
 
 
-def refine(port, model, text):
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("Capture a window with readable text first.")
+def ask(port, model, system, text, schema, predict=320):
+    """One structured, local-only chat turn. The reply is parsed JSON and still untrusted."""
     if model not in models(port):
         raise ValueError("Choose an installed local chat model.")
     # The explicit selector also rejects a remote alias if the tag changes.
@@ -74,10 +73,9 @@ def refine(port, model, text):
 
     payload = {
         "model": selector, "stream": False, "keep_alive": "5m",
-        "options": {"num_ctx": 4096, "num_predict": 320, "temperature": 0.1},
-        "format": {"type": "object", "required": list(LIMITS), "additionalProperties": False,
-                   "properties": {k: {"type": "string", "maxLength": n} for k, n in LIMITS.items()}},
-        "messages": [{"role": "system", "content": PROMPT}, {"role": "user", "content": text[:3200]}],
+        "options": {"num_ctx": 4096, "num_predict": predict, "temperature": 0.1},
+        "format": schema,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": text[:3200]}],
     }
     thinking = info.get("thinking")
     values = thinking.get("values") if isinstance(thinking, dict) else None
@@ -86,8 +84,26 @@ def refine(port, model, text):
     result = _request(port, "chat", payload)
     try:
         answer = json.loads(result["message"]["content"])
+        if not isinstance(answer, dict):
+            raise ValueError
+        return answer
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Incomplete answer. Try another local model.") from exc
+
+
+def refine(port, model, text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Capture a window with readable text first.")
+    schema = {"type": "object", "required": list(LIMITS), "additionalProperties": False,
+              "properties": {k: {"type": "string", "maxLength": n} for k, n in LIMITS.items()}}
+    try:
+        answer = ask(port, model, PROMPT, text, schema)
         if not all(isinstance(answer[k], str) and answer[k].strip() for k in LIMITS):
             raise ValueError
         return {key: " ".join(answer[key].split())[:limit] for key, limit in LIMITS.items()}
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, TypeError) as exc:
         raise ValueError("Incomplete explanation. Try another local model.") from exc
+    except ValueError as exc:
+        if str(exc) in ("", "Incomplete answer. Try another local model."):
+            raise ValueError("Incomplete explanation. Try another local model.") from exc
+        raise

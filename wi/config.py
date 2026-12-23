@@ -32,9 +32,12 @@ def load(env=None):
     if env.get("WI_ENABLE") is not None:
         enabled = env["WI_ENABLE"].split(",")
     port = env.get("WI_OLLAMA_PORT") or data.get("ollama_port")
+    socket = str(env.get("WI_EMBEDDING_SOCKET") or data.get("embedding_socket") or "")
+    if socket and not os.path.isabs(socket):      # Home Manager gives a path relative to the runtime directory
+        socket = os.path.join(env.get("XDG_RUNTIME_DIR") or "/nonexistent", socket)
     return {
         "enabled": [g for g in (str(e).strip() for e in enabled) if GLOB.fullmatch(g)],
-        "embedding_socket": env.get("WI_EMBEDDING_SOCKET") or data.get("embedding_socket") or "",
+        "embedding_socket": socket,
         "ollama_port": int(port) if str(port or "").isdigit() and 0 < int(port) < 65536 else None,
         "ollama_model": env.get("WI_OLLAMA_MODEL") or data.get("ollama_model") or "",
         "invalid": bool(data.get("_invalid")),

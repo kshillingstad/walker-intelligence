@@ -1,0 +1,40 @@
+{
+  "docker.ports": [
+    "show me all the ports in use by docker containers", "which ports do my containers publish", "docker port mappings",
+    "list published container ports", "what ports has docker opened on this machine", "container port bindings please",
+    "which host ports are forwarded into containers", "what is docker exposing", "ports mapped by my compose stack",
+    "give me the docker port table"],
+  "docker.restarting": [
+    "what containers are restarting", "which containers keep crashing", "any containers stuck in a restart loop",
+    "containers that won't stay up", "is anything in docker crash looping", "show unstable containers"],
+  "docker.memory": [
+    "which containers are using the most memory", "docker memory usage", "heaviest containers by ram",
+    "what container is hogging memory", "how much ram is each container taking", "memory footprint of my containers"],
+  "system.memory": [
+    "what's eating my ram", "what is using all my memory", "top memory consumers", "why is my memory so full",
+    "which programs take the most ram", "who is hogging memory", "memory hogs", "where did all my ram go"],
+  "system.disk": [
+    "how much disk space do I have left", "is my disk full", "free space on my drives", "how full are my filesystems",
+    "remaining storage", "am I running out of disk", "how many gigabytes are free", "storage capacity left on this box"],
+  "system.port": [
+    "which process is listening on port 8080", "what is bound to port 443", "who owns port 5432",
+    "show listening ports", "what sockets are open for connections", "which program has port 3000 open"],
+  "systemd.failed": [
+    "show me failed systemd services", "which services are broken", "any units in a failed state",
+    "did any service crash", "what daemons failed to start", "list services that are down"],
+  "files.biggest": [
+    "find the biggest directories here", "largest folders in this directory", "what is taking up space in this folder",
+    "which subdirectories are huge", "biggest dirs", "where is the space going in this directory"],
+  "git.changes": [
+    "what changed in git since yesterday", "recent commits", "what did I commit today", "git history for the last 3 days",
+    "show me the latest changes in this repo", "what work landed in this repository this week"],
+  "nix.lastfailure": [
+    "show me the last failed nix build", "why did my nix build fail", "most recent nix build error",
+    "which derivation broke last", "what was the last thing nix could not build", "latest nixos rebuild failure"],
+  "none": [
+    "compose a sonnet about turnips", "what is the capital of france", "open firefox", "how do I exit vim",
+    "what time is it", "write a python script to sort a list", "who won the game last night", "translate hello to spanish",
+    "what is my ip address", "show me my calendar", "how hot is my gpu", "what is the weather", "play some music",
+    "explain kubernetes", "what version of python is installed", "list my ssh keys", "show wifi networks",
+    "summarize this pdf", "is my laptop charging", "what packages are installed"]
+}
