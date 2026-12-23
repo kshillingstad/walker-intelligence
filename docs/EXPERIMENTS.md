@@ -72,6 +72,34 @@ Try this sequence with a synthetic build log. Start with an editor selection, th
 
 The interaction references include [Siri AI’s onscreen follow-ups (beta)](https://support.apple.com/guide/mac-help/siri-ai-mac-screen-iphmk4p88mkuky/mac), [Spotlight actions](https://support.apple.com/guide/mac-help/mchl4953dfeb/mac) and [reviewing model output in Shortcuts](https://support.apple.com/guide/shortcuts-mac/use-apple-intelligence-in-shortcuts-mchl91750563/mac). For these experiments, evidence stays local and temporary by default. A follow-up can narrow a selection but must ask before adding new sources.
 
+## Stay in the terminal
+
+Try a [question prefix in Zsh](https://github.com/kshillingstad/walker-intelligence/issues/53). With the [local Docker port report](https://github.com/kshillingstad/walker-intelligence/issues/54) enabled, a question could produce this result in the same pane.
+
+~~~text
+$ ?? show me all the ports in use by Docker containers
+Docker · local · 2 published bindings
+HOST BINDING     CONTAINER   TARGET
+127.0.0.1:5432   db          5432/tcp
+0.0.0.0:8080     web           80/tcp
+
+$ ?? only loopback
+Docker · filtered snapshot · 1 published binding
+127.0.0.1:5432   db          5432/tcp
+~~~
+
+The editor passes the question as plain text before Zsh can expand it. A recognized, enabled query runs a fixed read-only command. Show the command on request. Keep exposed-only ports separate and explain when host networking limits the report. Filtering the last result should need neither another Docker call nor a model.
+
+For a [missing executable](https://github.com/kshillingstad/walker-intelligence/issues/52), offer the likely spelling correction or look up the exact binary in the local Nix package index. If the user chooses the package, put the revised command back on the prompt.
+
+~~~text
+$ shellcheck deploy.sh
+shellcheck · nixpkgs#shellcheck · already in store
+$ nix shell nixpkgs#shellcheck --command shellcheck deploy.sh
+~~~
+
+The last line is editable and waits for Enter. Indicate when Nix would need to fetch or build a package. Leave complex shell expressions alone. Any model-generated command also stays a draft.
+
 ## Deciding what ships
 
 Promote an experiment when it saves a repeatable step, handles a realistic failure case and makes the required data and permissions clear. Record the trial result in the linked issue. Leave the rest outside milestone progress.
