@@ -1,0 +1,6 @@
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	postgres	127.0.0.1:5432->5432/tcp	backend
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb	web	0.0.0.0:8080->80/tcp, :::8080->80/tcp, 9090/tcp	backend,frontend
+cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc	prometheus	0.0.0.0:9090->9090/tcp	frontend
+dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd	dns	0.0.0.0:6000-6010->6000-6010/udp, [::1]:5353->53/udp	bridge
+eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee	sniffer		host
+ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff	cache,cache-alias,app/cache	192.168.1.5:6379->6379/tcp, [fe80::1]:6379->6379/tcp, 0.0.0.0:3868->3868/sctp	bridge
