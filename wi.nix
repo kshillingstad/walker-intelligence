@@ -1,0 +1,40 @@
+# The headless terminal CLI. Python standard library only: no GTK, D-Bus or compositor dependency.
+{
+  lib,
+  stdenvNoCC,
+  python3,
+}:
+stdenvNoCC.mkDerivation {
+  pname = "wi";
+  version = "0.2.0";
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [./wi ./core ./providers ./shell];
+  };
+  dontConfigure = true;
+  dontBuild = true;
+  installPhase = ''
+    runHook preInstall
+    lib=$out/lib/walker-intelligence
+    mkdir -p "$lib" "$out/bin" "$out/share/wi"
+    cp -r wi core providers shell "$lib/"
+    ${python3.interpreter} -m compileall -q --invalidation-mode unchecked-hash "$lib"
+    ln -s "$lib/shell/wi.zsh" "$out/share/wi/wi.zsh"
+    # Isolated mode ignores PYTHONPATH, the user site directory and the working directory.
+    cat > "$out/bin/wi" <<EOF
+    #!${python3.interpreter} -IB
+    import sys
+    sys.path.insert(0, "$lib")
+    from wi.cli import main
+    sys.exit(main())
+    EOF
+    chmod +x "$out/bin/wi"
+    runHook postInstall
+  '';
+  meta = {
+    description = "Local terminal intelligence: read-only queries, log explanations and shell integration";
+    license = lib.licenses.mit;
+    platforms = lib.platforms.linux;
+    mainProgram = "wi";
+  };
+}
