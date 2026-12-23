@@ -422,10 +422,11 @@ def excerpt(result):
 
 def deepen(result):
     """Ask the local model about the redacted excerpt only. Its answer is untrusted text."""
+    from wi import semantic
     cfg = config.load()
     if not cfg["ollama_port"] or not cfg["ollama_model"]:
         raise WiError("ollama_not_configured", "--deep needs a local Ollama model, and none is configured.",
-                      "Set ollama_port and ollama_model in the wi config, or WI_OLLAMA_PORT and WI_OLLAMA_MODEL.", UNAVAILABLE)
+                      semantic.model_hint(cfg), UNAVAILABLE)
     try:
         from providers import ollama
     except ImportError:

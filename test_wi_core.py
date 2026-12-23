@@ -308,6 +308,20 @@ class QueryFlowTest(unittest.TestCase):
             self.assertEqual(self.ask(text)[0], 2, text)
         self.assertEqual(self.calls, [])
 
+    def test_copy_sends_the_plain_result_to_the_clipboard(self):
+        tool = Path(self.dir.name) / "bin"
+        tool.mkdir()
+        (tool / "wl-copy").write_text(f"#!/bin/sh\ncat > {self.dir.name}/copied\n")
+        (tool / "wl-copy").chmod(0o755)
+        env = {"WAYLAND_DISPLAY": "wayland-test", "PATH": f"{tool}:/usr/bin:/bin:" + os.environ.get("PATH", "")}
+        self.ask("demo rows", env=env)
+        code, out, _ = self.ask("copy that", env=env)
+        self.assertEqual((code, len(self.calls)), (0, 1))
+        self.assertIn("Copied the last result", out)
+        copied = (Path(self.dir.name) / "copied").read_text()
+        self.assertTrue(copied.startswith("Demo · local · 2 rows"))
+        self.assertNotIn("\x1b", copied)
+
     def test_snapshot_is_scoped_to_session_target_and_flag(self):
         self.ask("demo rows")
         self.assertEqual(self.ask("only alpha", env={"WI_SESSION": "other"})[0], 1)

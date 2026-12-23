@@ -447,3 +447,13 @@ class WiderRedaction(unittest.TestCase):
         for text in ("max_tokens: 4096 token_ttl=30s", "error: unexpected token ';'", "the password is required",
                      "/nix/store/00000000000000000000000000000000-sk-thing-1.0/bin/x", "keyboard=us"):
             self.assertEqual(redact(text), (text, 0), text)
+
+
+class NothingToPointAt(unittest.TestCase):
+    def test_page_text_and_progress_output_are_uncertain_not_failures(self):
+        for name in ("browser_text.log", "ambiguous.log"):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["explain", "--json", str(FIXTURES / name)])
+            result = json.loads(out.getvalue())["result"]
+            self.assertEqual((code, result["outcome"], result["likely_cause"]), (1, "uncertain", None), name)

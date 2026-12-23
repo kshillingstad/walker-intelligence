@@ -266,6 +266,13 @@ class Migrate(Env):
         self.assertEqual(json.loads(out)["result"]["state"], "already_migrated")
         self.assertEqual(digest(self.target), mine)
 
+    def test_inventory_follows_the_migrated_store(self):
+        self.wi("migrate", "--apply")
+        stores = {s["store"]: s for s in json.loads(self.wi("stats", "--json")[1])["result"]["stores"]}
+        self.assertEqual((stores["index.screen"]["file"], stores["index.screen"]["items"]), ("v1/index.sqlite", 2))
+        self.assertEqual(stores["index.error"]["items"], 0)
+        self.assertEqual(stores["index.legacy"]["class"], "legacy")
+
     def test_interrupted_copy_rolls_back(self):
         hashed, before = digest(self.index), tree(self.tmp.name)
         for stage in ("copy", "copied", "pruned", "verified"):

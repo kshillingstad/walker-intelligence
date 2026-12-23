@@ -1,7 +1,10 @@
 """wi query: a question becomes one registered read-only operation, or nothing runs."""
 import argparse
+import base64
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import time
 
@@ -61,6 +64,24 @@ def execute(op, args, method, ctx, session, as_json):
     return show(op, result, as_json, ctx.warnings, meta)
 
 
+def copy(text, env):
+    """Put text on the clipboard: wl-copy on Wayland, else the terminal's own clipboard escape (OSC 52)."""
+    data = text.encode()[:100 * 1024]
+    if env.get("WAYLAND_DISPLAY") and (tool := shutil.which("wl-copy", path=env.get("PATH", ""))):
+        try:
+            if subprocess.run([tool], input=data, timeout=3, check=False, stderr=subprocess.DEVNULL).returncode == 0:
+                return "the Wayland clipboard"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        with open("/dev/tty", "wb") as tty:
+            tty.write(b"\x1b]52;c;" + base64.b64encode(data) + b"\x07")
+        return "the terminal clipboard"
+    except OSError:
+        raise WiError("no_clipboard", "No clipboard is available in this session.",
+                      "Ask “export that as json” and redirect it instead.", UNAVAILABLE) from None
+
+
 def followup(kind, snap, op, ops, ctx, session, as_json):
     current = snap.get("view") or snap["result"]
     meta = {"args": snap["args"], "method": "follow-up", "source": op.source, "commands": snap["commands"]}
@@ -72,6 +93,10 @@ def followup(kind, snap, op, ops, ctx, session, as_json):
         if not config.enabled(config.load(), op.name):
             raise WiError("not_enabled", f"{op.name} is no longer enabled.", f"Enable it with: wi enable {op.name}", UNAVAILABLE)
         return execute(op, op.validate(snap["args"]), "follow-up", ctx, session, as_json)
+    if kind == "copy":
+        where = copy((op.render or render.render_result)(current, render.Style(False)) + "\n", ctx.env)
+        emit(envelope(op.name, {"copied": True, "to": where}, (), None, meta), as_json, f"Copied the last result to {where}.")
+        return OK
     if kind == "json":
         emit(envelope(op.name, current, (), None, meta), True)
         return OK

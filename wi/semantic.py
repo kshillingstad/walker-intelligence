@@ -127,11 +127,24 @@ SYSTEM = (
 )
 
 
+def model_hint(cfg):
+    """How to choose a model. Listing installed models asks the server for names and loads nothing."""
+    if not cfg["ollama_port"]:
+        return "Set ollama_port and ollama_model in the wi configuration."
+    try:
+        from providers import ollama
+        names = ollama.models(cfg["ollama_port"])
+    except (ValueError, ImportError):
+        names = []
+    listed = "Installed: " + ", ".join(names[:8]) + ".\n" if names else ""
+    return listed + "Set ollama_model in the wi configuration, or WI_OLLAMA_MODEL for one command."
+
+
 def ollama_match(question, ops, cfg, ctx, ask=None):
     """Explicit --think only. Loads the configured local model; its choice is validated before use."""
     if not cfg["ollama_port"] or not cfg["ollama_model"]:
         raise WiError("generation_not_configured", "No local Ollama model is configured for --think.",
-                      "Set ollama_port and ollama_model in the wi configuration.", UNAVAILABLE)
+                      model_hint(cfg), UNAVAILABLE)
     catalog = [{"operation": op.name, "purpose": op.purpose,
                 "args": {a.name: {"kind": a.kind, "choices": list(a.choices), "default": a.default} for a in op.args}}
                for op in ops.values() if op.permission == "read"]

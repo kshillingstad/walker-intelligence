@@ -22,6 +22,7 @@ GENERIC = (
                 r"^(?:show|what|which|print|reveal|give)\b.*\bcommands?$|^how did you (?:get|do) (?:that|this|it)$|^command$"),
     ("json", r"\bjson\b"),
     ("refresh", r"^(?:refresh|rerun|re-run|reload|again|run (?:it|that) again|update (?:it|that))(?: (?:it|that|please))?$"),
+    ("copy", r"^copy(?: (?:that|it|this|the (?:result|table|output|answer)))?(?: (?:to|into) (?:the |my )?clipboard)?$"),
     ("clear", r"^(?:clear|forget|discard|drop)(?: (?:it|that|this|the (?:result|snapshot)))?$"),
 )
 

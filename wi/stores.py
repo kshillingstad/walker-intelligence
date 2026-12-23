@@ -101,7 +101,11 @@ def memory_rows(runtime, state):
     shots["logical_bytes"] = sum(k[1] for k in kinds.values())
     shots["oldest"] = min((k[2] for k in kinds.values() if k[2] is not None), default=None)
     rows.append(shots)
-    path = state / "desktop-memory" / "index.sqlite" if state else None
+    # A migrated store, once it exists, is the one the collector uses. The legacy file stays as a fallback.
+    legacy = state / "desktop-memory" / "index.sqlite" if state else None
+    migrated = state / "desktop-memory" / f"v{memory.SCHEMA}" / "index.sqlite" if state else None
+    path = migrated if migrated and migrated.exists() else legacy
+    name = f"v{memory.SCHEMA}/index.sqlite" if path is migrated and path else "index.sqlite"
     status, version, kinds, days, excluded = inspect(path)
     disk = allocated(path) if path else 0
     first = True
@@ -110,9 +114,12 @@ def memory_rows(runtime, state):
         item = row("index." + kind, label, "state", klass, state=status, schema=version, items=count, logical_bytes=size,
                    oldest=oldest, limit={"items": limit, "bytes": None},
                    lifetime=f"{days or 7} days" if life == "retention" else life,
-                   allocated_bytes=disk if first else None, file="index.sqlite")
+                   allocated_bytes=disk if first else None, file=name)
         first = False
         rows.append(item)
+    if path is migrated and path and legacy.exists():
+        rows.append(row("index.legacy", "legacy store (unused)", "state", "legacy", state="present", items=None,
+                        allocated_bytes=allocated(legacy), lifetime="until you delete it", file="index.sqlite"))
     extra = {"retention_days": days or 7, "retention_set": days is not None, "exclusions": excluded}
     return rows, extra
 

@@ -28,6 +28,7 @@ With the Zsh integration, type the same thing after `??`:
 ❯ ?? what's using port 8080
 ❯ ?? show me the underlying command
 ❯ ?? export that as json
+❯ ?? copy that
 ```
 
 A question can only select an entry from the catalog below. Its text is matched, never executed: nothing in it reaches a shell, and each query runs a fixed argument list. Requests to change something (`stop`, `restart`, `delete`…) are refused. A query runs only after you enable it by name or pattern, and `wi query --show-command` prints what it would run without running it.
@@ -53,14 +54,14 @@ Rows are sorted by host port. IPv4 and bracketed IPv6 bindings, TCP, UDP and SCT
 
 ### Follow-ups
 
-The last result is kept for ten minutes in `$XDG_RUNTIME_DIR/wi/` (memory-backed, mode 0600, at most 256 KiB), one per terminal. Filters such as “only show localhost”, “only udp” or “what's using port 8080” narrow that snapshot without calling Docker again and say so. “refresh” reruns the query and “forget that” deletes the snapshot. Changing the Docker endpoint or directory discards it. Without `XDG_RUNTIME_DIR` nothing is kept and follow-ups say there is no earlier result.
+The last result is kept for ten minutes in `$XDG_RUNTIME_DIR/wi/` (memory-backed, mode 0600, at most 256 KiB), one per terminal. Filters such as “only show localhost”, “only udp” or “what's using port 8080” narrow that snapshot without calling Docker again and say so. “refresh” reruns the query, “copy that” puts the plain table on the clipboard (`wl-copy` on Wayland, otherwise the terminal's OSC 52 clipboard), and “forget that” deletes the snapshot. Changing the Docker endpoint or directory discards it. Without `XDG_RUNTIME_DIR` nothing is kept and follow-ups say there is no earlier result.
 
 ### Matching
 
 Rules are tried first and need no model. Two optional steps exist for phrasings the rules miss:
 
 - **Embeddings.** With `embedding_socket` set to a llama.cpp embedding server, the question is compared with the catalog's example phrasings. On the paraphrase set in `fixtures/intent/paraphrases.json`, EmbeddingGemma 300M Q8_0 raised correct matches from 45 to 56 of 68 with no wrong operation and no match for any of 20 unrelated questions (`tests/intent_eval.py`). The first question after the model restarts embeds the examples (about 370 ms on a CPU), later ones add one request (about 60 ms). The answer notes that a similarity match was used. If the server is absent or slow, rules alone decide.
-- **`wi query --think`.** Asks the configured local Ollama model to pick a catalog entry and arguments. This is explicit, because it loads a model on the discrete GPU. The reply is validated like any other input: an unknown entry or a bad argument means no match. Models never write commands.
+- **`wi query --think`.** Asks the configured local Ollama model to pick a catalog entry and arguments. This is explicit, because it loads a model on the discrete GPU. The reply is validated like any other input: an unknown entry or a bad argument means no match. Models never write commands. With a port but no model configured, the error lists the installed models; `WI_OLLAMA_MODEL=name` selects one for a single command.
 
 ## Zsh
 
@@ -125,7 +126,7 @@ Evidence · stdin
 
 `wi status` reports runtime, queries, source index, embedding, desktop and generation separately. It looks at paths and environment variables only: no socket is contacted and no model is woken.
 
-`wi memory stats` lists each store's item count, size, space on disk, oldest entry, limit and lifetime without printing any stored text. Missing stores read as empty and are not created. `wi memory migrate` shows what an opt-in move to a versioned store would carry over. It only writes with `--apply`, copies rather than moves, and leaves the original untouched.
+`wi memory stats` lists each store's item count, size, space on disk, oldest entry, limit and lifetime without printing any stored text. Missing stores read as empty and are not created. `wi memory migrate` shows what an opt-in move to a versioned store would carry over. It only writes with `--apply`, copies rather than moves, and leaves the original untouched. A collector that follows the same layout reads the versioned store once it exists; delete that file to go back.
 
 ## Exit status
 

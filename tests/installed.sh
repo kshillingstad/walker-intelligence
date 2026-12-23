@@ -73,6 +73,14 @@ status "$wi" understand "$work/build.log";        expect 0 understand alias
 : | { set +e; "$wi" explain >/dev/null 2>&1; code=$?; set -e; [ "$code" = 1 ] || die "empty input exit $code"; }; ok
 head -c 4096 /dev/urandom > "$work/blob"; status "$wi" explain "$work/blob"; expect 2 binary input
 status "$wi" explain --deep "$work/build.log";    expect 3 deep without a model
+for name in browser_text ambiguous; do
+  status "$wi" explain --json "$fixtures/logs/$name.log"; expect 1 "$name is not a failure"
+  jq -e '.result.outcome == "uncertain"' "$work/out" >/dev/null || die "$name outcome"; ok
+done
+# Cancellation: an interrupt while waiting for input ends with 130 and no traceback
+mkfifo "$work/slow"; sleep 3 > "$work/slow" &
+status timeout --preserve-status -s INT 1 "$wi" explain < "$work/slow"; expect 130 interrupted
+grep -q Traceback "$work/err" && die "traceback on interrupt"; ok
 pristine "explain"
 
 # Memory (#4) and missing programs (#52) read nothing that does not exist and create nothing
