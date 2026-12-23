@@ -26,13 +26,15 @@ def log(size):
     return head + filler * ((size - len(head) - len(tail)) // len(filler)) + tail
 
 
-def measure(argv, env, stdin, runs):
+def measure(argv, env, runs):
+    """Input comes from a file so this process stays small: a child's reported peak RSS can never be
+    lower than its parent's size at fork (about 13 MiB here), which is the floor of the RSS column."""
     times, peak = [], 0
+    source = Path(env["HOME"]) / "input"
     for _ in range(runs):
         start = time.perf_counter()
-        child = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        child.stdin.write(stdin)
-        child.stdin.close()
+        with open(source, "rb") as handle:
+            child = subprocess.Popen(argv, env=env, stdin=handle, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         _, status, usage = os.wait4(child.pid, 0)
         child.returncode = os.waitstatus_to_exitcode(status)
         times.append((time.perf_counter() - start) * 1000)
@@ -53,16 +55,18 @@ def main():
         env = {"HOME": tmp, "XDG_RUNTIME_DIR": tmp, "PATH": f"{fake}:/usr/bin:/bin:" + os.environ.get("PATH", ""),
                "WI_ENABLE": "*", "WI_SESSION": "bench", "NO_COLOR": "1"}
         cases = {
-            "wi --version": ([wi, "--version"], b""),
-            "wi status --json": ([wi, "status", "--json"], b""),
-            "wi query docker ports (20 containers, fixture)": ([wi, "query", "-"], b"show me all the ports in use by docker containers"),
-            "wi query follow-up filter": ([wi, "query", "-"], b"only show localhost"),
-            "wi query no match": ([wi, "query", "-"], b"compose a sonnet about turnips"),
-            "wi explain 64 KiB log": ([wi, "explain"], log(64 * 1024).encode()),
-            "wi explain 8 MiB log": ([wi, "explain"], log(8 * 1024 * 1024).encode()),
+            "wi --version": ([wi, "--version"], lambda: b""),
+            "wi status --json": ([wi, "status", "--json"], lambda: b""),
+            "wi query docker ports (20 containers, fixture)": ([wi, "query", "-"], lambda: b"show me all the ports in use by docker containers"),
+            "wi query follow-up filter": ([wi, "query", "-"], lambda: b"only show localhost"),
+            "wi query no match": ([wi, "query", "-"], lambda: b"compose a sonnet about turnips"),
+            "wi explain 64 KiB log": ([wi, "explain"], lambda: log(64 * 1024).encode()),
+            "wi explain 8 MiB log": ([wi, "explain"], lambda: log(8 * 1024 * 1024).encode()),
         }
-        results = {name: measure(argv, env, stdin, runs if "8 MiB" not in name else max(5, runs // 8))
-                   for name, (argv, stdin) in cases.items()}
+        results = {}
+        for name, (argv, make) in cases.items():
+            (Path(tmp) / "input").write_bytes(make())
+            results[name] = measure(argv, env, runs if "8 MiB" not in name else max(5, runs // 8))
     cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "unknown")
     print(json.dumps({"platform": platform.platform(), "cpu": cpu, "python": platform.python_version(),
                       "runs": runs, "results": results}, indent=2))

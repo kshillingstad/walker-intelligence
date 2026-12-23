@@ -104,9 +104,43 @@ starting another model. The standalone CLI uses the default digest unless
 ```sh
 python3 -m unittest -v
 nix flake check
+tests/installed.sh "$(nix build .#wi --no-link --print-out-paths)/bin/wi" "$PWD/fixtures"
 ```
 
 Tested with Elephant 2.22 and Walker 2.17 on Linux. MIT licensed.
+
+## Terminal
+
+`wi` answers questions with fixed read-only queries, explains piped logs and suggests how to run a program that is not installed. It needs no display, model or network.
+
+```text
+❯ ?? show me all the ports in use by docker containers
+Docker · local · 3 published bindings
+
+HOST BINDING     CONTAINER    TARGET
+127.0.0.1:5432   postgres     5432/tcp
+0.0.0.0:8080     web            80/tcp
+0.0.0.0:9090     prometheus   9090/tcp
+
+❯ ?? only show localhost
+❯ nix build 2>&1 | wi explain
+❯ wi status
+```
+
+```sh
+nix run github:kshillingstad/walker-intelligence#wi -- queries
+```
+
+```nix
+programs.walker-intelligence.terminal = {
+  enable = true;
+  enabledQueries = ["docker.*" "system.*"];
+  zsh.enable = true;              # the ?? leader
+  zsh.missingCommand = true;      # editable nix shell suggestions
+};
+```
+
+See [Terminal intelligence](docs/TERMINAL.md) for the query catalog, follow-ups, Zsh behaviour, privacy limits, JSON output and measurements.
 
 ## Desktop workflows
 
