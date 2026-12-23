@@ -1,0 +1,4 @@
+warning: Git tree '/etc/nixos' is dirty
+evaluation warning: 'foo' is deprecated, use 'bar'
+building '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-thing.drv'...
+/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-thing
