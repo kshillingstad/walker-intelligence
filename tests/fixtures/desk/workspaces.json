@@ -1,0 +1,50 @@
+[
+ {
+  "id": 1,
+  "name": "1",
+  "monitor": "DP-2",
+  "monitorID": 1,
+  "windows": 1,
+  "hasfullscreen": false,
+  "lastwindow": "0x5500aa000001",
+  "lastwindowtitle": "Window 1",
+  "ispersistent": false,
+  "tiledLayout": "dwindle"
+ },
+ {
+  "id": 2,
+  "name": "2",
+  "monitor": "DP-2",
+  "monitorID": 1,
+  "windows": 1,
+  "hasfullscreen": false,
+  "lastwindow": "0x5500aa000001",
+  "lastwindowtitle": "Window 1",
+  "ispersistent": false,
+  "tiledLayout": "dwindle"
+ },
+ {
+  "id": 3,
+  "name": "3",
+  "monitor": "DP-2",
+  "monitorID": 1,
+  "windows": 1,
+  "hasfullscreen": false,
+  "lastwindow": "0x5500aa000001",
+  "lastwindowtitle": "Window 1",
+  "ispersistent": false,
+  "tiledLayout": "dwindle"
+ },
+ {
+  "id": 5,
+  "name": "5",
+  "monitor": "DP-1",
+  "monitorID": 0,
+  "windows": 4,
+  "hasfullscreen": false,
+  "lastwindow": "0x5500aa000001",
+  "lastwindowtitle": "Window 1",
+  "ispersistent": false,
+  "tiledLayout": "dwindle"
+ }
+]

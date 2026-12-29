@@ -1,0 +1,130 @@
+[
+ {
+  "id": 0,
+  "name": "DP-1",
+  "description": "synthetic",
+  "make": "synthetic",
+  "model": "synthetic",
+  "serial": "synthetic",
+  "width": 3440,
+  "height": 1440,
+  "physicalWidth": 500,
+  "physicalHeight": 500,
+  "refreshRate": 239.75999,
+  "x": 0,
+  "y": 0,
+  "activeWorkspace": {
+   "id": 5,
+   "name": "5"
+  },
+  "specialWorkspace": {
+   "id": 0,
+   "name": ""
+  },
+  "reserved": [
+   0,
+   34,
+   0,
+   0
+  ],
+  "scale": 1.0,
+  "transform": 0,
+  "focused": false,
+  "dpmsStatus": false,
+  "vrr": false,
+  "solitary": "0",
+  "solitaryBlockedBy": [
+   "LOCK",
+   "WINDOWED",
+   "CANDIDATE"
+  ],
+  "activelyTearing": false,
+  "tearingBlockedBy": [
+   "NOT_TORN",
+   "USER",
+   "CANDIDATE"
+  ],
+  "directScanoutTo": "0",
+  "directScanoutBlockedBy": [
+   "USER",
+   "RECORD",
+   "CANDIDATE"
+  ],
+  "disabled": false,
+  "currentFormat": "XRGB8888",
+  "mirrorOf": "none",
+  "availableModes": [
+   "1920x1080@60.00Hz"
+  ],
+  "colorManagementPreset": "srgb",
+  "sdrBrightness": 1.0,
+  "sdrSaturation": 1.0,
+  "sdrMinLuminance": 0.2,
+  "sdrMaxLuminance": 80,
+  "hardwareCursorsInUse": true
+ },
+ {
+  "id": 1,
+  "name": "DP-2",
+  "description": "synthetic",
+  "make": "synthetic",
+  "model": "synthetic",
+  "serial": "synthetic",
+  "width": 1920,
+  "height": 1080,
+  "physicalWidth": 500,
+  "physicalHeight": 500,
+  "refreshRate": 239.75999,
+  "x": 3440,
+  "y": 0,
+  "activeWorkspace": {
+   "id": 1,
+   "name": "1"
+  },
+  "specialWorkspace": {
+   "id": 0,
+   "name": ""
+  },
+  "reserved": [
+   0,
+   34,
+   0,
+   0
+  ],
+  "scale": 1.0,
+  "transform": 0,
+  "focused": true,
+  "dpmsStatus": false,
+  "vrr": false,
+  "solitary": "0",
+  "solitaryBlockedBy": [
+   "LOCK",
+   "WINDOWED",
+   "CANDIDATE"
+  ],
+  "activelyTearing": false,
+  "tearingBlockedBy": [
+   "NOT_TORN",
+   "USER",
+   "CANDIDATE"
+  ],
+  "directScanoutTo": "0",
+  "directScanoutBlockedBy": [
+   "USER",
+   "RECORD",
+   "CANDIDATE"
+  ],
+  "disabled": false,
+  "currentFormat": "XRGB8888",
+  "mirrorOf": "none",
+  "availableModes": [
+   "1920x1080@60.00Hz"
+  ],
+  "colorManagementPreset": "srgb",
+  "sdrBrightness": 1.0,
+  "sdrSaturation": 1.0,
+  "sdrMinLuminance": 0.2,
+  "sdrMaxLuminance": 80,
+  "hardwareCursorsInUse": true
+ }
+]

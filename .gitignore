@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.coverage
+.pytest_cache/
+.venv/
+.review/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+result
+result-*

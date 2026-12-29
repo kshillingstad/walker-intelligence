@@ -1,0 +1,40 @@
+{
+ "address": "0x5500aa000001",
+ "mapped": true,
+ "hidden": false,
+ "visible": true,
+ "acceptsInput": true,
+ "at": [
+  3449,
+  43
+ ],
+ "size": [
+  1902,
+  1028
+ ],
+ "workspace": {
+  "id": 1,
+  "name": "1"
+ },
+ "floating": false,
+ "monitor": 1,
+ "class": "Terminal",
+ "title": "Window 1",
+ "initialClass": "Terminal",
+ "initialTitle": "Window 1",
+ "pid": 4000,
+ "xwayland": false,
+ "pinned": false,
+ "fullscreen": 0,
+ "fullscreenClient": 0,
+ "overFullscreen": false,
+ "grouped": [],
+ "tags": [],
+ "swallowing": "0x0",
+ "focusHistoryID": 1,
+ "inhibitingIdle": false,
+ "xdgTag": "",
+ "xdgDescription": "",
+ "contentType": "none",
+ "stableId": "00000000"
+}

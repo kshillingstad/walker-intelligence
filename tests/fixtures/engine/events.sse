@@ -1,0 +1,50 @@
+data: {"type":"session.created","data":{"sessionID":"ses_display"}}
+
+data: {"type":"session.inbox.enqueued","data":{"sessionID":"ses_display","inboxID":"msg_display"}}
+
+data: {"type":"session.execution.started","data":{"sessionID":"ses_display"}}
+
+data: {"type":"session.step.started","data":{"sessionID":"ses_display","assistantMessageID":"msg_list"}}
+
+data: {"type":"session.tool.input.started","data":{"sessionID":"ses_display","assistantMessageID":"msg_list","id":"call_list","name":"wi_desk_list"}}
+
+data: {"type":"session.tool.called","data":{"sessionID":"ses_display","assistantMessageID":"msg_list","id":"call_list","input":{"what":"monitors"}}}
+
+data: {"type":"session.tool.success","data":{"sessionID":"ses_display","assistantMessageID":"msg_list","id":"call_list","content":[{"type":"text","text":"Desktop · 1 monitor"}]}}
+
+data: {"type":"session.step.started","data":{"sessionID":"ses_display","assistantMessageID":"msg_result"}}
+
+data: {"type":"session.text.delta","data":{"sessionID":"ses_display","assistantMessageID":"msg_result","ordinal":0,"delta":"Display "}}
+
+data: {"type":"session.text.delta","data":{"sessionID":"ses_display","assistantMessageID":"msg_result","ordinal":0,"delta":"A"}}
+
+data: {"type":"session.text.ended","data":{"sessionID":"ses_display","assistantMessageID":"msg_result","ordinal":0,"text":"Display A"}}
+
+data: {"type":"session.execution.succeeded","data":{"sessionID":"ses_display"}}
+
+data: {"type":"session.execution.started","data":{"sessionID":"ses_move"}}
+
+data: {"type":"session.step.started","data":{"sessionID":"ses_move","assistantMessageID":"msg_move"}}
+
+data: {"type":"session.reasoning.delta","data":{"sessionID":"ses_move","assistantMessageID":"msg_move","ordinal":0,"delta":"Test reasoning"}}
+
+data: {"type":"session.reasoning.ended","data":{"sessionID":"ses_move","assistantMessageID":"msg_move","ordinal":0,"text":"Test reasoning"}}
+
+data: {"type":"session.tool.input.started","data":{"sessionID":"ses_move","assistantMessageID":"msg_move","id":"call_move","name":"wi_desk_act"}}
+
+data: {"type":"session.tool.called","data":{"sessionID":"ses_move","assistantMessageID":"msg_move","id":"call_move","input":{"action":"go","workspace":"1"}}}
+
+data: {"type":"permission.asked","data":{"sessionID":"ses_move","id":"per_move","action":"wi_desk_act","metadata":{"input":{"action":"go","workspace":"1"}},"source":{"id":"call_move","messageID":"msg_move"}}}
+
+data: {"type":"permission.replied","data":{"sessionID":"ses_move","requestID":"per_move","reply":"once"}}
+
+data: {"type":"session.tool.success","data":{"sessionID":"ses_move","assistantMessageID":"msg_move","id":"call_move","content":[{"type":"text","text":"OK"}]}}
+
+data: {"type":"session.step.started","data":{"sessionID":"ses_move","assistantMessageID":"msg_done"}}
+
+data: {"type":"session.text.delta","data":{"sessionID":"ses_move","assistantMessageID":"msg_done","ordinal":0,"delta":"Done"}}
+
+data: {"type":"session.text.ended","data":{"sessionID":"ses_move","assistantMessageID":"msg_done","ordinal":0,"text":"Done"}}
+
+data: {"type":"session.execution.succeeded","data":{"sessionID":"ses_move"}}
+

@@ -1,0 +1,108 @@
+window.wi-bar {
+  background: transparent;
+  color: @wi_base06;
+  font-size: 13px;
+}
+.wi-bar .strip {
+  background: alpha(mix(@wi_base00, @wi_base01, 0.52), 0.98);
+  border: 1px solid alpha(@wi_base04, 0.17);
+  border-radius: 14px;
+  padding: 5px;
+}
+.wi-bar .strip button {
+  background: none;
+  border: none;
+  border-radius: 9px;
+  box-shadow: none;
+  text-shadow: none;
+  color: @wi_base06;
+  font-size: 13px;
+  font-weight: 500;
+  min-height: 42px;
+  min-width: 20px;
+  padding: 0 11px;
+  transition: background-color 110ms ease;
+}
+.wi-bar .strip button:hover, .wi-bar .strip button:checked { background: @wi_base02; }
+.wi-bar .strip button:active { background: @wi_base03; }
+.wi-bar .strip button:focus-visible { outline: 1px solid @wi_base0C; outline-offset: -1px; }
+.wi-bar .strip separator {
+  margin: 6px 2px;
+  background: mix(@wi_base03, @wi_base04, 0.12);
+  min-width: 1px;
+}
+.wi-bar .count {
+  color: @wi_base0C;
+  background: alpha(@wi_base0C, 0.12);
+  font-size: 11px;
+  font-weight: bold;
+  padding: 1px 5px;
+  min-width: 9px;
+  border-radius: 6px;
+}
+.wi-bar .status { font-size: 11px; font-weight: 500; }
+.wi-bar .status, .wi-bar .symbol, .wi-bar spinner { color: @wi_base0C; }
+.wi-bar .waiting .status, .wi-bar .waiting .symbol, .wi-bar .waiting .count { color: @wi_base0A; }
+.wi-bar .waiting .count { background: alpha(@wi_base0A, 0.12); }
+.wi-bar .strip.rail { padding: 8px 3px; }
+.wi-bar .strip.rail button {
+  padding: 0;
+  min-width: 50px;
+  min-height: 78px;
+}
+.wi-bar .strip.rail .caption {
+  font-size: 11px;
+  font-weight: 500;
+}
+.wi-bar .strip.rail .waiting .caption { color: @wi_base0A; }
+.wi-bar .strip.rail separator {
+  margin: 4px 6px;
+  min-height: 1px;
+}
+.wi-bar .strip.rail .count {
+  margin: 5px 2px 0 0;
+  font-weight: bold;
+  font-size: 10px;
+  border-radius: 8px;
+  min-height: 14px;
+  min-width: 10px;
+  padding: 0 2px;
+  background: @wi_base0C;
+  color: @wi_base00;
+}
+.wi-bar .strip.rail .waiting .count { background: @wi_base0A; }
+.wi-bar .strip.rail .count.zero {
+  background: @wi_base02;
+  color: @wi_base04;
+}
+.wi-bar .strip.rail .idle .symbol, .wi-bar .strip.rail .idle .caption { color: @wi_base04; }
+.wi-bar .strip.rows {
+  padding: 6px;
+}
+.wi-bar .strip.rows button {
+  font-size: 14px;
+  min-height: 44px;
+  padding: 0 10px;
+}
+.wi-bar .strip.rows button.waiting, .wi-bar .strip.rows button.running { min-height: 52px; }
+.wi-bar .strip.rows .status { font-size: 12px; }
+.wi-bar .strip.rows separator {
+  margin: 2px 10px;
+  min-height: 1px;
+}
+.wi-bar .strip.rows .count {
+  min-width: 11px;
+  font-size: 12px;
+}
+.wi-bar .processes > contents {
+  font-size: 14px;
+  color: @wi_base06;
+  background: @wi_base00;
+  border: 1px solid @wi_base03;
+  border-radius: 14px;
+  padding: 15px;
+}
+.wi-bar .processes .heading { font-weight: bold; font-size: 18px; }
+.wi-bar .processes .meta { color: @wi_base04; font-size: 13px; }
+.wi-bar .processes .row { padding: 6px 0; }
+.wi-bar .processes .memory { color: @wi_base0C; font-feature-settings: "tnum"; }

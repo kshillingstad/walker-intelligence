@@ -1,0 +1,7 @@
+GPU-1111aaaa-0000-0000-0000-000000000001, 4101, 4096, /opt/models/bin/modelserver runner --model base, with a comma --port 1
+GPU-1111aaaa-0000-0000-0000-000000000001, 4102, 512, /opt/models/bin/modelserver runner
+GPU-1111aaaa-0000-0000-0000-000000000001, 5200, 84, /app/browser/browser --type=gpu-process --secret=$(touch pwned)
+GPU-2222bbbb-0000-0000-0000-000000000002, 6300, 256, painter
+GPU-2222bbbb-0000-0000-0000-000000000002, 6301, [N/A], compositor
+GPU-9999, x, 10, stray
+damaged line

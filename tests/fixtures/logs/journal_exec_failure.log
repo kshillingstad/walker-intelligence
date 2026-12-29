@@ -1,0 +1,4 @@
+Dec 22 10:00:01 box systemd[1]: Started Example service.
+Dec 22 10:00:01 box systemd[1]: example.service: Main process exited, code=exited, status=203/EXEC
+Dec 22 10:00:01 box systemd[1]: example.service: Failed with result 'exit-code'.
+Dec 22 10:00:01 box systemd[1]: Failed to start Example service.

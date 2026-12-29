@@ -1,0 +1,17 @@
+{
+  "data": [
+    {
+      "id": "ses_display", "title": "Test display", "agent": "errand",
+      "metadata": {"kind": "errand"}, "location": {"directory": "/home/example"},
+      "model": {"id": "base:9b-32k", "providerID": "ollama-local"},
+      "time": {"created": 946684800000, "updated": 946684802250}
+    },
+    {
+      "id": "ses_math", "title": "Two test values", "agent": "assistant",
+      "metadata": {"kind": "chat"}, "location": {"directory": "/home/example"},
+      "model": {"id": "base:9b-32k", "providerID": "ollama-local"},
+      "time": {"created": 946684800000, "updated": 946684801000}
+    }
+  ],
+  "cursor": {}
+}

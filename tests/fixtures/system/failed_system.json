@@ -1,0 +1,2 @@
+[{"unit":"backup.service","load":"loaded","active":"failed","sub":"failed","description":"Nightly backup"},
+ {"unit":"bad unit;rm.service","load":"loaded","active":"failed","sub":"failed","description":"Odd \u001b[31mname\u001b[0m"}]

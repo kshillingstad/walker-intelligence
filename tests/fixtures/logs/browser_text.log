@@ -1,0 +1,7 @@
+File  Edit  View  History  Bookmarks  Tools  Help
+https://docs.example.invalid/guide/retries
+Home | Guides | Reference | Sign in
+Configuring retries
+The client retries a request up to three times before it reports a failure to the caller.
+Set max_retries in the client section to change that limit.
+Related: timeouts, backoff, idempotency keys

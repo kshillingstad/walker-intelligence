@@ -1,0 +1,6 @@
+Dec 22 10:00:01 box systemd[1]: Started Example service.
+Dec 22 10:00:01 box example[411]: starting up
+Dec 22 10:00:02 box example[411]: fatal: cannot bind 127.0.0.1:8080
+Dec 22 10:00:02 box systemd[1]: example.service: Main process exited, code=exited, status=1/FAILURE
+Dec 22 10:00:02 box systemd[1]: example.service: Failed with result 'exit-code'.
+Dec 22 10:00:03 box systemd[1]: example.service: Scheduled restart job, restart counter is at 5.

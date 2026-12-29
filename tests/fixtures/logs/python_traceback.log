@@ -1,0 +1,7 @@
+Starting import job
+Traceback (most recent call last):
+  File "/srv/app/main.py", line 20, in <module>
+    run()
+  File "/srv/app/worker.py", line 7, in run
+    import nope
+ModuleNotFoundError: No module named 'nope'
