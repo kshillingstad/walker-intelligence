@@ -1,3 +1,4 @@
+import fcntl
 import io
 import json
 import os
@@ -374,16 +375,39 @@ class Tap(Base):
     def test_a_release_that_beats_the_press_still_stops_the_recording(self):
         self.mic(2)
         result, spawned, popen = [], [], subprocess.Popen
+        waiting = threading.Event()
+        claim = voice.claim
+
+        def observe_release(*args):
+            data = claim(*args)
+            if data is None:
+                waiting.set()
+            return data
+
         worker = threading.Thread(target=lambda: result.append(voice.finish(self.env)))
-        worker.start()                                               # `stop` runs before `start` has the lock
-        time.sleep(0.15)
-        with mock.patch.object(subprocess, "Popen", lambda *a, **k: spawned.append(popen(*a, **k)) or spawned[-1]):
-            voice.start(self.env)
+        with mock.patch.object(voice, "claim", observe_release):
+            worker.start()
+            self.assertTrue(waiting.wait(3))                         # stop has observed no recorder yet
+            with mock.patch.object(subprocess, "Popen", lambda *a, **k: spawned.append(popen(*a, **k)) or spawned[-1]):
+                voice.start(self.env)
         worker.join(10)
         self.assertEqual(result, [{"text": "", "cancelled": False, "then": "ask", "note": "Heard nothing"}])
         self.assertEqual([p.args[0] for p in spawned], ["fake-record"])
         self.ended(spawned[0].pid)
         self.assertEqual(self.hooks(), ["starting:", "idle:Heard nothing"])
+
+    def test_release_cannot_claim_recorder_before_start_notification(self):
+        self.mic(2)
+
+        def notify(env):
+            with (self.base / "voice.lock").open() as probe:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.hook(env)
+
+        with mock.patch.object(asks, "changed", notify):
+            voice.start(self.env)
+        self.assertEqual(self.hooks(), ["starting:"])
 
     def test_cancel_during_start_up(self):
         self.mic(2)

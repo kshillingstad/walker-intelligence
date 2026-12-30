@@ -226,9 +226,9 @@ def supervise(base, ident, pid, start, limit, env):
             mine = data.get("id") == ident and data.get("state") == "starting"
             if mine:
                 put(base, {**data, "state": "listening", "since": clock()})
+                asks.changed(env)
         if not mine:                                     # stopped or cancelled while starting
             return
-        asks.changed(env)
         while time.monotonic() - began < limit:
             if not alive(pid, start):                    # it died, or `stop` ended it (then this changes nothing)
                 end(FAILED)
@@ -268,8 +268,10 @@ def start(env=None, then=None):
             raise WiError("record_failed", f"Could not record: {render.clean(error.strerror or error, True)[:80]}.",
                           "Check voice_record and the microphone.", UNAVAILABLE) from None
         put(base, {"state": "starting", "id": ident, "pid": proc.pid, "start": begun, "since": clock(), "mode": mode})
+        # Dispatch the desktop update before a queued release can claim the
+        # recorder. The hook runs detached, so we never wait for the desktop.
+        asks.changed(env)
     proc.returncode = 0                                  # it outlives this command on purpose: no warning when collected
-    asks.changed(env)
     supervise(base, ident, proc.pid, begun, cfg["voice_max_seconds"], env)
     return {"state": "starting", "mode": mode, "max_seconds": cfg["voice_max_seconds"]}
 
