@@ -66,6 +66,16 @@ def known(name):
     return name if ":" in name else name + ":latest"
 
 
+def local_model_body(cfg, name):
+    # Ollama's Qwen 4 renderer has no medium. Use low for interactive latency,
+    # and keep "none" since /v1/chat/completions translates it to false.
+    effort = cfg["engine_reasoning"]
+    family = name.rsplit("/", 1)[-1].split(":", 1)[0].casefold()
+    if effort == "medium" and re.fullmatch(r"qwen4(?:-[0-9]+k)?", family):
+        effort = "low"
+    return {"reasoning_effort": effort, "temperature": cfg["engine_temperature"]}
+
+
 def available(env=None):
     """Whether `wi agent` can start. Looks at configuration and PATH only; no model is contacted."""
     env = os.environ if env is None else env

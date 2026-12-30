@@ -511,7 +511,7 @@ def opencode_config(cfg, chosen, model, out):
                                         "settings": {"baseURL": f"http://127.0.0.1:{cfg['ollama_port']}/v1"},
                                         "models": {model: {"name": model, "limit": {"context": cfg["agent_context"], "output": OUTPUT_TOKENS},
                                                            "compatibility": {"maxTokensField": "max_tokens"},
-                                                           "body": {"reasoning_effort": cfg["engine_reasoning"], "temperature": cfg["engine_temperature"]}}}}}
+                                                           "body": agent.local_model_body(cfg, model)}}}}
     return data
 
 

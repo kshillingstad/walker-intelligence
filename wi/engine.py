@@ -332,7 +332,7 @@ def opencode_config(cfg, env):
         return {"name": name, "capabilities": {"input": ["text", "image"], "output": ["text"]},
                 "limit": {"context": cfg["agent_context"], "output": OUTPUT_TOKENS},
                 # Ollama ignores max_completion_tokens, and the amount of thinking is only settable from the model's own body.
-                "compatibility": {"maxTokensField": "max_tokens"}, "body": {"reasoning_effort": cfg["engine_reasoning"], "temperature": cfg["engine_temperature"]}}
+                "compatibility": {"maxTokensField": "max_tokens"}, "body": agent.local_model_body(cfg, name)}
 
     def an_agent(description, writes, *, errand=False):
         rules = permissions(writes, ERRAND_READS if errand else None)

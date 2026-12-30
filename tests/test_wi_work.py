@@ -563,6 +563,29 @@ class Configuration(Case):
         self.assertEqual(c["policies"], [{"action": "provider.use", "resource": "*", "effect": "deny"}, {"action": "provider.use", "resource": "ollama-local", "effect": "allow"}])
         self.assertEqual(engine.opencode_config(self.cfg(), self.env)["providers"]["ollama-local"]["models"]["base:9b-16k"]["body"], {"reasoning_effort": "low", "temperature": 0.6})
 
+    def test_qwen4_effort_in_local_chat_and_work(self):
+        tag = "qwen4:35b-a3b-q4_K_M"
+        chosen = {"remote": False, "name": "ollama-local/" + tag}
+        hosts = {"home": {"label": "Home", "port": 19864, "models": {tag: "Qwen 4"}}}
+        for effort, expected in (("medium", "low"), ("low", "low"), ("high", "high"), ("none", "none")):
+            with self.subTest(effort=effort):
+                self.configure(ollama_model=tag, engine_reasoning=effort, engine_hosts=hosts)
+                cfg = self.cfg()
+                cfg["user_models"] = [tag]
+                chat = engine.opencode_config(cfg, self.env)
+                job = work.opencode_config(cfg, chosen, tag + "-32k", str(self.dir))
+                body = {"reasoning_effort": expected, "temperature": 0.6}
+                self.assertEqual(chat["providers"]["ollama-local"]["models"][tag + "-32k:local"]["body"], body)
+                self.assertEqual(job["providers"]["ollama-local"]["models"][tag + "-32k"]["body"], body)
+                self.assertNotIn("reasoning_effort", chat["providers"]["wi-home"]["models"][tag + ":local"]["body"])
+
+    def test_effort_matches_the_model_family_only(self):
+        cfg = self.cfg()
+        for name in ("library/qwen4:35b-a3b-q4_K_M", "qwen4-32k:local"):
+            self.assertEqual(agent.local_model_body(cfg, name)["reasoning_effort"], "low")
+        for name in ("qwen3.5:9b-32k", "qwen40:local", "qwen4/other:32k"):
+            self.assertEqual(agent.local_model_body(cfg, name)["reasoning_effort"], "medium")
+
     def test_a_remote_run_names_only_its_provider_and_defines_none(self):
         self.configure(work_models=self.REMOTE)
         self.knobs(models=["cloud/model-x"])

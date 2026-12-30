@@ -655,6 +655,19 @@ class Models(unittest.TestCase):
         self.assertEqual([m.menu_text(x) for x in self.models[::2]], ["Example", "absent:1b  ·  not installed"])
         self.assertEqual((m.label_text({}), m.label_text({"model": "raw:1b"})), ("Model", "raw:1b"))
 
+    def test_picker_distinguishes_offline_host_from_missing_weights_before_startup(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "config.json"
+            path.write_text(json.dumps({"engine_models": ["base:9b"], "engine_hosts": {
+                "home": {"label": "Home", "port": 11436, "models": {"example:9b": "Example"}}}}))
+            backend = m.Engine({"HOME": home, "WI_CONFIG": str(path)})
+            for tags, expected in ((None, "host offline"), (set(), "not installed"), ({"example:9b"}, "")):
+                with self.subTest(tags=tags), mock.patch("wi.hosts._installed", return_value=tags):
+                    local, remote = backend.models()
+                    self.assertEqual(local["note"], "not installed")
+                    self.assertEqual(remote["note"], expected)
+                    self.assertEqual(remote["available"], not expected)
+
     def test_the_input_row_names_the_conversation_then_the_choice_then_the_default(self):
         on = lambda session=None, choice=None: m.current_model(self.models, session, choice)["name"]
         self.assertEqual((on(), on(choice="lab/other:9b"), on(choice="gone:1b")), ("example:9b", "lab/other:9b", "example:9b"))

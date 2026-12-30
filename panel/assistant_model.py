@@ -1767,7 +1767,8 @@ class Engine:
 
     def models(self):
         """The configured models before the engine is there; with it, its client says more."""
-        return [{**m, "note": "" if m["available"] else "not installed"} for m in engine.models(config.load(self.env))]
+        return [{**m, "note": "" if m["available"] else m.get("note") or "not installed"}
+                for m in engine.models(config.load(self.env))]
 
     def model_files(self):
         from wi import model_preferences
