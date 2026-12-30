@@ -36,6 +36,9 @@ it immediately. Stop it with `systemctl --user stop wi-bar`.
   running or recent task to open that chat. Click Activity again, click
   outside the card or press Escape to close. The [popup](activity.py) covers
   reserved space so it receives the second click on the rail.
+- With [tmux integration](../../docs/TMUX.md) enabled, **Activity** also
+  lists coding agents. Select one to return to its pane. A terminal alert
+  never approves a command.
 - **Review** and **Running** on the compact rail show separate counts.
   A single task opens directly. Several tasks open Activity for selection.
 - **Processes** shows the WI processes. Hiding chat leaves the rail visible.

@@ -49,7 +49,8 @@ def _builds(base, new=None):
             old = _record(path, 8192)
             live = [new] if new else []
             for row in old[:MAX_BUILDS] if isinstance(old, list) else ():
-                if (isinstance(row, dict) and set(row) == {"pid", "pid_start", "session", "pane"}
+                if (isinstance(row, dict) and set(row) - {"provider"} == {"pid", "pid_start", "session", "pane"}
+                        and row.get("provider") in (None, "opencode", "claude", "codex")
                         and re.fullmatch(r"\$[0-9]{1,20}", asks.text(row["session"]))
                         and re.fullmatch(r"%[0-9]{1,20}", asks.text(row["pane"])) and _tracked(row)):
                     live.append(row)
@@ -65,14 +66,17 @@ def _builds(base, new=None):
         return []
 
 
-def track_build(row, env):
+def track_build(row, env, *, provider=None):
     """Only the verified destination pane belongs here. Its helper execs the shell without changing PID."""
     pid = asks.pid_of(row.get("pid"))
     if pid <= 1 or row.get("dead"):
         return
     proc = asks.proc_stat(pid)
     if proc and proc[0] not in "ZX" and (base := asks.folder(env, create=True)):
-        _builds(base, {"pid": pid, "pid_start": proc[1], "session": row["session"], "pane": row["pane"]})
+        job = {"pid": pid, "pid_start": proc[1], "session": row["session"], "pane": row["pane"]}
+        if provider:
+            job["provider"] = provider
+        _builds(base, job)
 
 
 def _image(pid, env):
@@ -106,7 +110,9 @@ def _jobs(base, env):
         cfg = config.load(env)
         if cfg.get("tmux_enabled") and not config.paused(cfg):
             for job in builds:
-                yield "tmux", f'tmux build {job["pane"]}', job["pid"]
+                from wi.tmux_agents import NAMES
+                name = NAMES.get(job.get("provider"), "tmux build")
+                yield "tmux", f'{name} {job["pane"]}', job["pid"]
     try:
         with os.scandir(base) as entries:
             names = (e.name for e in entries if re.fullmatch(r"work-[0-9a-f]{8}\.json", e.name))
@@ -148,13 +154,17 @@ def _desktop(env):
                                 GLib.Variant("(ss)", ("org.freedesktop.systemd1.Service", "MainPID")))
 
 
-def snapshot(env=None):
+def snapshot(env=None, *, agents=()):
     """One row per live WI process. Detail is resident memory, never a command line or task description."""
     env = os.environ if env is None else env
     processes = list(_desktop(env))
     base = asks.folder(env)
     if base:
         processes.extend(_jobs(base, env))
+    for agent in agents:
+        if agent.get("manual") and agent["state"] in ("open", "alert"):
+            from wi.tmux_agents import NAMES
+            processes.append(("tmux", f'{NAMES[agent["provider"]]} {agent["pane"]}', agent["pid"]))
     rows = {}
     for kind, name, pid in processes:
         if asks.pid_of(pid) <= 1 or pid in rows:

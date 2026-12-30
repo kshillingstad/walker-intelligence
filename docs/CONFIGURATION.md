@@ -330,7 +330,8 @@ Only the graphical assistant can grant private host access.
 |---|---|---|---|---|
 | `terminal.indexSources` | list | `[]` | `index_sources` | Show live opt-outs for external collectors that honor WI’s [indexing markers](SECURITY.md#background-indexing). Values are `clipboard` and `terminal`. |
 | `terminal.tmux.enable` | boolean | `false` | `tmux_enabled` | Enable [tmux reads, indexing and connected builds](TMUX.md). |
-| `terminal.tmux.index` | boolean | `true` | `tmux_index_enabled` | With tmux enabled, start the watcher and offer search. Turn off to keep only on-demand access. |
+| `terminal.tmux.discoverAgents` | boolean | `true` | `tmux_discover_agents` | With tmux enabled, show manually launched foreground coding agents in Activity using process metadata. |
+| `terminal.tmux.index` | boolean | `true` | `tmux_index_enabled` | With tmux enabled, start the watcher and offer search. Turn off to stop indexing pane text. |
 | `terminal.tmux.allowReads` | boolean | `false` | `tmux_allow_reads` | Allow tool-enabled chats to list, read and search panes without prompting. |
 | `terminal.tmux.indexService` | string or null | `null` | | Tie the indexer to this systemd user service. |
 | `terminal.browser.enable` | boolean | `false` | `browser_enabled` | Give the assistant the browser tools. |

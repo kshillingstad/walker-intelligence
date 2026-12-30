@@ -1,5 +1,5 @@
 """wi asks: recent launcher asks and active assistant conversations. The old ask history lasts two hours.
-Use --activity for live approvals and recent chat and errand links from the running engine."""
+Use --activity for live approvals, chat and errand links, and WI's terminal agents."""
 import argparse
 import json
 import os
@@ -17,7 +17,7 @@ def age(seconds):
 
 
 def bar(activity=False):
-    """One JSON line for a status bar. --activity adds session rows and a count of chats waiting for approval."""
+    """One JSON line for a status bar. Terminal alerts are separate from chat approval counts."""
     out = {"running": 0, "unseen": 0, "tooltip": ""}
     if activity:
         out.update(waiting=0, items=[])
@@ -38,6 +38,14 @@ def bar(activity=False):
                    unseen=sum(a["state"] != "running" and not a["seen"] for a in items), tooltip="\n".join(lines))
     except Exception:
         pass
+    if activity:
+        # Either source can be unavailable while the other still has useful rows.
+        try:
+            from wi import tmux_agents
+            if agents := tmux_agents.activity():
+                out["agents"] = agents
+        except Exception:
+            pass
     print(json.dumps(out, ensure_ascii=False))
     return OK
 
@@ -68,7 +76,7 @@ def run(argv, prog="asks"):
     p.add_argument("--json", action="store_true")
     view = p.add_mutually_exclusive_group()
     view.add_argument("--bar", action="store_true", help="one JSON line for a status bar")
-    view.add_argument("--activity", action="store_true", help="bar JSON plus waiting count and session rows")
+    view.add_argument("--activity", action="store_true", help="bar JSON plus approvals, session rows and terminal agents")
     sub = p.add_subparsers(dest="action")
     s = sub.add_parser("show", help="print what an ask answered, and mark it seen")
     s.add_argument("id")

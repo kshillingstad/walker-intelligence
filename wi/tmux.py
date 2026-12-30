@@ -27,9 +27,9 @@ FIELDS = ("pid", "session_id", "session_created", "session_attached", "window_id
           "session_name", "pane_current_command", "?pane_dead,#{pane_start_path},#{pane_current_path}")
 
 
-def _call(*args, env=None, missing_ok=False):
+def _call(*args, env=None, missing_ok=False, timeout=1.5):
     try:
-        p = subprocess.run(["tmux", "-N", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=1.5, env=env)
+        p = subprocess.run(["tmux", "-N", *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
         raise WiError("tmux_unavailable", "Could not reach tmux.", "Check that tmux is installed and responding.", UNAVAILABLE) from None
     if p.returncode:
@@ -159,13 +159,18 @@ def build(pane, command, env=None):
     helper = "import sys; sys.path.insert(0, sys.argv[1]); from wi.tmux import _start; _start(sys.argv[2], sys.argv[3])"
     root = str(Path(__file__).resolve().parents[1]) + "/"
     cwd = source["cwd"].replace("#", "##").rstrip("/") + "/"
-    target = _call("new-window", "-dP", "-t", source["session"] + ":", "-n", "WI build", "-F", "#{pane_id}",
+    from wi import tmux_agents
+    provider = tmux_agents.identify(command)
+    title = "WI " + tmux_agents.NAMES.get(provider, "build")
+    target = _call("new-window", "-dP", "-t", source["session"] + ":", "-n", title, "-F", "#{pane_id}",
                    "-c", cwd, sys.executable, "-IB", "-c", helper, root, ref, payload, env=env)
     pane_id = target.decode("ascii", "replace").strip()
     for row in panes(env):
         if row["pane"] == pane_id and row["session_ref"] == source["session_ref"]:
             from wi import bar_processes
-            bar_processes.track_build(row, env)
+            if provider:
+                tmux_agents.track(row, provider, env)
+            bar_processes.track_build(row, env, provider=provider)
             return row
     raise WiError("tmux_start", "Could not verify the new window.", "Check tmux before retrying the build.")
 

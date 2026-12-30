@@ -112,4 +112,4 @@ class Server(mcp.Server):
         # Revalidate the exact pane and directory here, even after an approval.
         receipt(self.session, args, env)
         created = tmux.build(args["ref"], args["command"], env=env)
-        return "Started a new build window. Read this pane to check its status.\n" + describe(created)
+        return "Started a new tmux window. Read this pane to check its status.\n" + describe(created)

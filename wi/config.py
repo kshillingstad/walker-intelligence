@@ -177,6 +177,7 @@ def managed(env=None):
         "enabled": [g for g in map(str.strip, argv_list(enabled)) if GLOB.fullmatch(g.removeprefix("!"))],
         "embedding_socket": socket,
         "tmux_enabled": data.get("tmux_enabled") is True,
+        "tmux_discover_agents": data.get("tmux_enabled") is True and data.get("tmux_discover_agents", True) is True,
         "tmux_index_enabled": data.get("tmux_index_enabled", True) is True,
         "tmux_allow_reads": data.get("tmux_allow_reads") is True,
         "index_sources": argv_list(data.get("index_sources")),

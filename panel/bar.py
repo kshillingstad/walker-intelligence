@@ -16,7 +16,7 @@ gi.require_version("GLibUnix", "2.0")
 from gi.repository import Gdk, GLib, GLibUnix, Gsk, Gtk, Gtk4LayerShell as Layer, Pango
 
 from panel import bar_model, theme
-from wi import bar_processes
+from wi import bar_processes, tmux_agents
 
 # A tiled desktop keeps at least 1200 logical pixels beside the full task list.
 ROWS_MIN_WIDTH = 1440
@@ -220,11 +220,16 @@ class Bar:
         space = self.width - (245 if compact else 480)
         items = data["active"] if self.right else data["active"][:max(0, space // 174)]
         waiting, running = data["waiting"], data["running"]
-        extra = waiting + running - len(items)
-        badge = (waiting + running or None) if self.right else (f"+{extra}" if extra else None)
+        agents, alerts = data.get("agent_count", 0), data.get("agent_alerts", 0)
+        total = waiting + running + agents
+        extra = total - len(items)
+        badge = (total or None) if self.right else (f"+{extra}" if extra else None)
         self.activity.set_child(control("activity", "Activity", badge, compact, self.right, self.rows))
-        self.activity.set_tooltip_text(f"Activity · {waiting} awaiting approval · {running} running")
-        if waiting:
+        tip = f"Activity · {waiting} awaiting approval · {running} running"
+        if agents:
+            tip += f"\nTerminal agents · {agents} tracked · {alerts} need attention"
+        self.activity.set_tooltip_text(tip)
+        if waiting or alerts:
             self.activity.add_css_class("waiting")
         else:
             self.activity.remove_css_class("waiting")
@@ -296,7 +301,8 @@ class App(Gtk.Application):
     def poll(self):
         def read():
             try:
-                data = bar_model.snapshot(), bar_processes.snapshot()
+                agents = tmux_agents.snapshot(bar_model._child_env(os.environ))
+                data = bar_model.snapshot(agents=agents), bar_processes.snapshot(agents=agents)
             except Exception as error:
                 print(f"wi-bar: refresh failed ({type(error).__name__})", file=sys.stderr)
                 data = None

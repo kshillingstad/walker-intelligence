@@ -156,6 +156,7 @@
           browser.endpoint = "http://127.0.0.1:9333";
           browser.localAddresses = true;
           tmux.enable = true;
+          tmux.discoverAgents = false;
           tmux.indexService = "desktop-memory.service";
         };
       };
@@ -288,10 +289,13 @@
       assert (builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).browser_local_addresses;
       assert !(terminal.systemd.user.services ? wi-tmux-index);
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? tmux_enabled);
+      assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? tmux_discover_agents);
       assert (builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).tmux_enabled;
+      assert !(builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).tmux_discover_agents;
       assert browsing.systemd.user.services.wi-tmux-index.Unit.BindsTo == ["desktop-memory.service"];
       assert !(onDemandTmux.systemd.user.services ? wi-tmux-index);
       assert onDemandConfig.tmux_enabled && !onDemandConfig.tmux_index_enabled && onDemandConfig.tmux_allow_reads;
+      assert onDemandConfig.tmux_discover_agents;
       # The text names a store path, which fromJSON refuses to read with its context.
       assert chatConfig.chat_open
       == ["${chatting.programs.workstation-intelligence.assistant.package}/bin/wi-assistant" "--session" "{id}"];

@@ -27,7 +27,7 @@ ATTACHMENT = re.compile(r"(?:(?:screenshot|clipboard)-[0-9]{6}-[0-9a-f]{6}\.(?:p
                         r"ses[A-Za-z0-9._-]{1,80}/(?:[a-f0-9]{32}\.(?:png|jpg|webp|gif)|\.[a-f0-9]{8}\.tmp))")
 RUN = re.compile(r"[0-9]{8}-[0-9]{6}(?:-[0-9]{1,2})?")
 RUNTIME = re.compile(r"(?:(?:ask-|work-)[a-f0-9]{8}|(?:intent-)?[a-f0-9]{20}|asks|answer|desk-front|desk-opened|"
-                     r"engine|voice|tmux-builds|tmux-index)\.json|voice-[a-f0-9]{8}\.wav|tmux-allow-[a-f0-9]{64}|image\.pid")
+                     r"engine|voice|tmux-builds|tmux-agents|tmux-index)\.json|voice-[a-f0-9]{8}\.wav|tmux-allow-[a-f0-9]{64}|image\.pid")
 DIRECT = re.compile(r"direct-[a-f0-9]{16}\.ses[A-Za-z0-9._-]{1,80}")
 WORK_TEMP = re.compile(r"work-([0-9a-f]{8})-[a-z0-9_]{8}")
 SKIPPED = "Unrecognized, linked or inaccessible files are excluded."

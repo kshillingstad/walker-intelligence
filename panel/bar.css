@@ -44,7 +44,12 @@ window.wi-bar {
 .wi-bar .status, .wi-bar .symbol, .wi-bar spinner { color: @wi_base0C; }
 .wi-bar .waiting .status, .wi-bar .waiting .symbol, .wi-bar .waiting .count { color: @wi_base0A; }
 .wi-bar .waiting .count { background: alpha(@wi_base0A, 0.12); }
-.wi-bar .strip.rail { padding: 8px 3px; }
+.wi-bar .strip.rail {
+  padding: 8px 3px;
+  /* When switching from rows GTK can still measure the two old separators.
+     Reserve five buttons and four separators for that first compact frame. */
+  min-height: calc(5 * 78px + 4 * 9px);
+}
 .wi-bar .strip.rail button {
   padding: 0;
   min-width: 50px;

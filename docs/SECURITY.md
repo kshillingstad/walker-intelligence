@@ -169,6 +169,7 @@ Nothing is encrypted by `wi`; private files are mode 0600 in folders of mode
 | The engine's address and password | `$XDG_RUNTIME_DIR/wi/engine.json` | The engine stops, or logout |
 | A voice recording | `$XDG_RUNTIME_DIR/wi/` | Right after transcription; the transcript is not stored there |
 | [tmux](TMUX.md) pane excerpts and optional embeddings | `$XDG_RUNTIME_DIR/wi/tmux-index.json` | Refreshed while enabled, cleared on pause or watcher stop. Chat tool results have separate retention. |
+| [Terminal agents launched by WI](TMUX.md#follow-coding-agents-in-activity) | `$XDG_RUNTIME_DIR/wi/tmux-agents.json` | The last 32 direct launches, by CLI name and pane reference, until you clear temporary data or log out. External CLIs keep their own histories. |
 | Windows the assistant opened; remote confirmations (60 seconds); the last shell answer (10 minutes); legacy asks (2 hours) | `$XDG_RUNTIME_DIR/wi/` | Their own limit, or logout |
 | Ask, Smart or Auto and the picture review switch | `assistant.json` beside the `wi` config | You change them. Per-chat grants end when the app quits. |
 | The catch-up marker (an id and a time, no text) | `$XDG_STATE_HOME/workstation-intelligence/reviewed.json` | You mark again |
@@ -195,6 +196,13 @@ Pausing keeps history. The tmux watcher drops its temporary pane snapshot.
 Resuming can capture text still present in clipboard history or panes.
 Direct reads, manual pasting, screenshot OCR and the system clipboard
 manager have separate controls.
+
+With tmux enabled, Activity can also identify foreground coding agents
+you started yourself. This reads local tmux and process metadata without
+capturing pane text, saving a launch record or granting shell access.
+Live entries can reappear after clearing temporary data. Disable discovery
+with `terminal.tmux.discoverAgents = false` or `"tmux_discover_agents": false`
+independently of terminal indexing.
 
 WI filters likely credentials such as PINs, one-time codes and private
 keys from passive text before it reaches tools. Heuristics can miss split

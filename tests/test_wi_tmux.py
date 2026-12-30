@@ -8,11 +8,45 @@ import time
 import unittest
 from unittest.mock import patch
 
-from wi import bar_processes, tmux
+from wi import bar_processes, tmux, tmux_agents
 from wi.result import WiError
 
 
 class TmuxBackend(unittest.TestCase):
+    def test_labels_only_direct_cli_launches(self):
+        for command, name in [("exec claude", "claude"), ("opencode --version", "opencode"),
+                              ("codex 'a; b && c'", "codex"), ('opencode "a | b"', "opencode"),
+                              (r"claude a\;b", "claude"),
+                              ("/run/current-system/sw/bin/codex", "codex")]:
+            self.assertEqual(tmux_agents.identify(command), name)
+        for command in ("git status", "echo codex", "claude-other", "sh -c opencode", "codex; date",
+                        "codex ; sleep 30", "claude --version && sleep 30", "opencode | cat",
+                        "codex 'a; b' || sleep 30", 'claude "incomplete', "opencode &"):
+            self.assertIsNone(tmux_agents.identify(command))
+
+    def test_status_uses_only_tracked_metadata_and_expires_dead_panes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            env = {"HOME": temp, "XDG_RUNTIME_DIR": temp, "WI_CONFIG": str(base / "config.json")}
+            row = dict(pane="%2", session_ref=tmux._ref("$0", 14, 40, "35"), window="@4", pid=88)
+            tmux_agents.track(row, "opencode", env)
+            with patch.object(tmux, "_call") as query, patch.object(tmux.asks, "proc_stat", return_value=("S", 40)):
+                self.assertEqual(tmux_agents.activity(env), [])
+                query.assert_not_called()
+                (base / "config.json").write_text('{"tmux_enabled":true,"tmux_index_enabled":false,"tmux_discover_agents":false}')
+                prefix = b"14\t$0\t35\t@4\t3\t%2\t88\t"
+                query.return_value = prefix + b"1\t0\t\t\n" + prefix.replace(b"%2", b"%3") + b"1\t0\t\t\n"
+                agent, = tmux_agents.activity(env)
+                self.assertEqual(agent["state"], "alert")
+                self.assertNotRegex(str(query.call_args), "capture|command|path|title|session_name")
+                self.assertNotIn("pid", agent)
+                query.return_value = prefix + b"0\t1\t\t1\n"
+                self.assertFalse(tmux_agents.activity(env))
+                with self.assertRaises(WiError):
+                    tmux_agents.resolve(agent["ref"], env)
+                query.return_value = prefix.replace(b"@4", b"@7") + b"0\t0\t\t\n"
+                self.assertFalse(tmux_agents.activity(env))
+
     def test_ids_paths_and_untrusted_fields(self):
         start = [("S", 31)]
 
@@ -152,6 +186,41 @@ class TmuxIsolated(unittest.TestCase):
         with self.assertRaises(WiError):
             tmux.build(old, "echo stale", self.env)
         self.assertEqual(len(tmux.panes(self.env)), 1)
+
+    def test_terminal_agent_bell_exit_and_stale_click(self):
+        home = Path(self.env["HOME"])
+        self.env.update(XDG_RUNTIME_DIR=str(home), WI_CONFIG=str(home / "config.json"))
+        (home / "config.json").write_text('{"tmux_enabled":true}')
+        script = home / "codex"
+        script.write_text("#!/bin/sh\nprintf 'not-for-activity\\007'\nwhile [ ! -e \"$HOME/done\" ]; do sleep .05; done\nexit 7\n")
+        script.chmod(0o700)
+        source, = tmux.panes(self.env)
+        self.command("set-window-option", "-g", "monitor-bell", "on")
+        job = tmux.build(source, str(script) + " private-argument", self.env)
+
+        def wait_for(state):
+            for _ in range(100):
+                rows = tmux_agents.activity(self.env)
+                if rows and rows[0]["state"] == state:
+                    return rows[0]
+                time.sleep(.02)
+            self.fail(f"Expected {state}, found {rows}")
+
+        alert = wait_for("alert")
+        self.assertEqual((alert["provider"], alert["pane"]), ("codex", job["pane"]))
+        self.assertNotEqual(alert["ref"], job["ref"])
+        self.assertNotIn("not-for-activity", str(alert))
+        self.assertNotIn("private-argument", (home / "wi/tmux-agents.json").read_text())
+        self.assertTrue(tmux.resolve(source, self.env)["active"])
+        self.command("select-window", "-t", job["window"])
+        wait_for("open")
+        (home / "done").touch()
+        failed = wait_for("failed")
+        self.assertEqual(failed["exit"], 7)
+        self.assertEqual(tmux_agents.resolve(alert["ref"], self.env)["window"], job["window"])
+        self.command("kill-window", "-t", job["window"])
+        with self.assertRaises(WiError):
+            tmux_agents.resolve(alert["ref"], self.env)
 
     def test_process_list_tracks_only_wi_builds_until_exit(self):
         home = Path(self.env["HOME"])

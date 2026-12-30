@@ -128,6 +128,12 @@ def main():
     assert not rail.tasks.get_first_child().get_next_sibling().get_sensitive()
     assert not rail.tasks.get_last_child().get_sensitive()
     picture(win, "rail-idle")
+    rail.update(dict(IDLE, agent_count=3, agent_alerts=1), [])
+    settle(win)
+    assert "3 tracked" in rail.activity.get_tooltip_text() and rail.activity.has_css_class("waiting")
+    assert not rail.tasks.get_first_child().get_next_sibling().get_sensitive()
+    assert win.get_width() == 58 and win.get_height() == height
+    picture(win, "terminal-agents")
     # A change in logical resolution or scale switches layouts in place.
     rail.width = 1920
     rail.update(SAMPLE, PROCESSES)
@@ -145,7 +151,7 @@ def main():
     rail.width = 1280
     rail.update(SAMPLE, PROCESSES)
     settle(win)
-    assert win.get_width() == 58
+    assert (win.get_width(), win.get_height()) == (58, height)
     win.destroy()
 
 

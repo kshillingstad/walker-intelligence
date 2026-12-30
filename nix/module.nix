@@ -181,6 +181,7 @@
     // lib.optionalAttrs (term.indexSources != []) {index_sources = term.indexSources;}
     // lib.optionalAttrs term.tmux.enable {
       tmux_enabled = true;
+      tmux_discover_agents = term.tmux.discoverAgents;
       tmux_index_enabled = term.tmux.index;
       tmux_allow_reads = term.tmux.allowReads;
     }
@@ -905,6 +906,15 @@ in {
           directory and is cleared on pause or service stop
         '';
         allowReads = lib.mkEnableOption "automatic pane listing, reading and search for interactive chats with tool access";
+        discoverAgents = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = ''
+            Show coding agents started manually in local tmux panes in Activity.
+            Discovery uses process metadata independently of pane indexing.
+            Disable to show only agents launched through WI.
+          '';
+        };
         index = lib.mkOption {
           type = lib.types.bool;
           default = true;

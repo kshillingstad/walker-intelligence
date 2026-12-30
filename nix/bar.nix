@@ -73,7 +73,7 @@ in
       read -r -t 10 number <display
       export DISPLAY=":$number" GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none
       export GI_TYPELIB_PATH=${typelibs} PYTHONPATH="$out/lib/workstation-intelligence"
-      timeout 20 ${python.interpreter} -BP ${../tests/tools/bar_ui.py}
+      G_DEBUG=fatal-criticals timeout 20 ${python.interpreter} -BP ${../tests/tools/bar_ui.py}
     '';
     meta = {
       description = "Floating task bar for Workstation Intelligence on Wayland";

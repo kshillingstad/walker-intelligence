@@ -12,6 +12,24 @@ def reply(data):
 
 
 class BarActivity(unittest.TestCase):
+    def test_popup_places_agents_before_recent_chats_and_ignores_untrusted_titles(self):
+        ref = "%3:" + "a" * 16
+        item = {"provider": "claude", "ref": ref, "state": "alert", "title": "private"}
+        data = {"agents": [item, None, dict(item, ref="--version"), dict(item, provider="shell")],
+                "items": [{"state": "recent", "session": "ses_a"}, {"state": "waiting", "session": "ses_b"}]}
+        self.assertEqual(list(bar.activity_rows(data)), [
+            ("waiting", "Chat", "session", "ses_b"),
+            ("alert", "Claude Code · Pane %3", "agent", ref),
+            ("recent", "Chat", "session", "ses_a")])
+
+    def test_terminal_bells_and_failed_exits_are_not_chat_approvals(self):
+        rows = [{"state": state} for state in ("open", "alert", "failed", "exited")]
+        with patch.object(bar.tmux_agents, "activity", return_value=rows) as query:
+            result = bar.snapshot({"LD_PRELOAD": "bar-only"})
+        query.assert_called_once_with({})
+        self.assertEqual((result["agent_count"], result["agent_alerts"]), (3, 2))
+        self.assertEqual((result["active"], result["running"], result["waiting"]), ([], 0, 0))
+
     def test_idle_without_hyprland_or_engine(self):
         with patch.object(subprocess, "Popen") as spawn:
             self.assertEqual(bar.snapshot({}), {"active": [], "running": 0, "waiting": 0, "more": 0,
@@ -74,6 +92,7 @@ class BarLaunch(unittest.TestCase):
                 ("workspace", None, ["assistant-work"]),
                 ("chat", None, ["assistant-toggle"]),
                 ("session", "ses_Foo.b-3", ["assistant-open", "ses_Foo.b-3"]),
+                ("agent", "%3:abcdef0123456789", ["wi", "tmux", "open", "%3:abcdef0123456789"]),
             ]:
                 self.assertTrue(bar.launch(action, session, env))
                 self.assertEqual(spawn.call_args.args[0], argv)
@@ -104,6 +123,7 @@ class BarLaunch(unittest.TestCase):
         with patch.object(subprocess, "Popen", side_effect=FileNotFoundError()) as spawn:
             for value in ("--image=foo", "ses_a; touch bad", "ses_a/../z", "ses" + "a" * 81, None, 7):
                 self.assertFalse(bar.launch("session", value, {}))
+                self.assertFalse(bar.launch("agent", value, {}))
             self.assertFalse(bar.launch("anything", env={}))
             spawn.assert_not_called()
             self.assertFalse(bar.launch("workspace", env={}))

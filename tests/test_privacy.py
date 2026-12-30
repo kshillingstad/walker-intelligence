@@ -102,6 +102,7 @@ class Privacy(unittest.TestCase):
 
     def test_all_groups_remove_known_outputs_only(self):
         files = [*self.history(), *self.pair(), self.write(self.runtime / "tmux-index.json"),
+                 self.write(self.runtime / "tmux-agents.json"),
                  self.write(self.runtime / "desk-opened.json"), self.write(self.runtime / "voice-12345678.wav"),
                  self.write(self.runtime / "work-confirm/per_1.json"), self.write(self.runtime / ("f" * 20 + ".json"))]
         out = self.work / "20261229-125809"
