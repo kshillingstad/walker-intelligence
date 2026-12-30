@@ -48,18 +48,36 @@ separately.
 ```nix
 programs.workstation-intelligence.terminal.modelCache = {
   registry = "192.168.1.20:9188";
+  ollamaHost = "model-server";
   hfHost = "model-server";
   hfRoot = "/srv/models/huggingface/hub";
 };
 ```
 
-For JSON configuration, use `model_cache` with keys `registry`, `hf_host`
-and `hf_root`. Configure only the sources you use. The Ollama registry
-uses HTTP on a trusted private IPv4 address. For Hugging Face, give the
-absolute path to an existing Hub cache. Leave `hfHost` empty for a local
-cache or use a verified SSH alias with noninteractive login and Python 3.
+For JSON configuration, use `model_cache` with keys `registry`, `ollama_host`,
+`hf_host` and `hf_root`. Configure only the sources you use. The Ollama
+registry uses HTTP on a trusted private IPv4 address for pulls. Set
+`ollamaHost` to list tags on its source server via loopback port 11434.
+For Hugging Face, provide the absolute path to the Hub cache. Leave
+`hfHost` empty for a local folder. Each remote host needs a verified SSH
+alias, noninteractive login and Python 3.
 
 ```sh
+wi models cache                       # Both configured sources, newest first
+wi models cache ollama --filter qwen  # Matching tags on the cache host
+wi models cache hf --sort size        # Largest weights first
+wi models cache local                 # This machine's installed Ollama tags
+```
+
+Listings read metadata only. The date is the last modification in UTC.
+Sizes are per tag or file and can count shared weights more than once.
+The cache host can have tags that the registry doesn't serve. Pulls take
+explicit library tags. Use `--json` for exact byte counts, Unix timestamps,
+Hub revisions and available SHA-256 digests. Use `wi models list` to
+check the pickers offline.
+
+```sh
+wi models seed gemma4:12b --allow-upstream
 wi models pull gemma4:12b
 wi models pull ideogram
 wi models verify ideogram
@@ -71,6 +89,12 @@ file stops the pull. Add `--allow-upstream` to let local Ollama download
 the tag or the cache host fetch missing Hub files. Add `--hf-auth` only
 when the Hub download needs the cache host's token. Keep tokens out of
 WI settings. Pulling a model sends no chat content.
+
+**Seed an Ollama tag once** to share it across machines. With
+`--allow-upstream`, WI asks `ollamaHost` over SSH to download that exact
+library tag if missing. Existing tags are left in place. Run `pull` on
+each client to install it from the registry and add it to the picker.
+Seeding alone leaves the local picker unchanged.
 
 The `ideogram` bundle pins the three files for [Ideogram 4.6 Dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev)
 for noncommercial use. **Verify** checks the cached files against their

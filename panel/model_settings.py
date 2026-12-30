@@ -329,7 +329,7 @@ class ModelSettings(Gtk.Window):
         check.set_child(label(tag, "mono"))
         box.append(check)
         details = Gtk.Box(spacing=8, visible=active)
-        name = Gtk.Entry(text=alias if alias != tag else "", placeholder_text="Menu label (optional)", hexpand=True)
+        name = Gtk.Entry(text=alias if alias != profiles.default_label(tag) else "", placeholder_text="Menu label (optional)", hexpand=True)
         details.append(name)
         access = Gtk.Switch(active=tools, valign=Gtk.Align.CENTER)
         if not self.local:
@@ -411,7 +411,8 @@ class ModelSettings(Gtk.Window):
         else:
             if self.tag.get_text().strip() and not self.add_tag():
                 return
-            models = {tag: alias.get_text().strip() or tag for tag, (_, check, alias, _) in self.options.items() if check.get_active()}
+            models = {tag: alias.get_text().strip() or profiles.default_label(tag)
+                      for tag, (_, check, alias, _) in self.options.items() if check.get_active()}
             if self.local:
                 user["local"] = models
             else:

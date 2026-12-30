@@ -14,7 +14,7 @@ import re
 import threading
 import time
 
-from wi import agent, config, gguf_library, model_preferences, ollama
+from wi import agent, config, gguf_library, model_preferences, ollama, ollama_seed
 from wi.result import UNAVAILABLE, USAGE, WiError
 
 _NETWORKS = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8")))
@@ -209,8 +209,7 @@ def _cached(port, registry, tag, context):
 
 def pull(tag, env=None, *, allow_upstream=False):
     """Install one exact library tag and add it to the on-device picker."""
-    if (not config.host_model(tag) or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*:[a-zA-Z0-9][a-zA-Z0-9_.-]*", tag)
-            or tag.startswith("wi-file-")):
+    if not ollama_seed.valid_tag(tag):
         raise WiError("invalid_argument", "Use an explicit Ollama library tag such as gemma4:12b.", "", USAGE)
     cfg = config.load(env)
     config.refuse_if_paused(cfg)
@@ -220,7 +219,7 @@ def pull(tag, env=None, *, allow_upstream=False):
     saved = model_preferences.inventory(env)
     user = saved["user"]
     added = tag.casefold() not in {agent.known(model).casefold() for model in cfg["engine_models"]}
-    proposed = {**user, "local": {**user["local"], tag: tag}} if added else user
+    proposed = {**user, "local": {**user["local"], tag: model_preferences.default_label(tag)}} if added else user
     model_preferences.validate(proposed, env)
     context = agent.model_name(cfg, tag)
     try:

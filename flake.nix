@@ -121,6 +121,7 @@
         terminal.assistant.approval = "auto";
         terminal.modelCache = {
           registry = "192.168.1.20:9188";
+          ollamaHost = "model-server";
           hfHost = "model-server";
           hfRoot = "/srv/models/huggingface/hub";
         };
@@ -253,6 +254,7 @@
       assert chatConfig.assistant_approval == "auto";
       assert chatConfig.model_cache == {
         registry = "192.168.1.20:9188";
+        ollama_host = "model-server";
         hf_host = "model-server";
         hf_root = "/srv/models/huggingface/hub";
       };

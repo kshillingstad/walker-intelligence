@@ -83,6 +83,18 @@ class CacheCommands(unittest.TestCase):
         self.assertTrue(response["warnings"])
         self.assertEqual(response["warnings"], response["result"]["notes"])
 
+    def test_pull_keeps_the_exact_long_tag_and_shortens_only_the_label(self):
+        tag = "example:" + "qa-" * 24 + "small"
+        os.environ["WI_OLLAMA_PORT"] = "11435"
+        with patch("wi.ollama._inventory", return_value=[{"name": tag}]), \
+                patch("wi.ollama._request", return_value={"capabilities": ["completion"]}) as show, \
+                patch("wi.engine.apply_model_changes"):
+            code, result = self.cli("pull", tag)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["result"]["tag"], tag)
+        show.assert_called_once_with(11435, "show", {"model": tag + ":local"})
+        self.assertEqual(model_preferences.inventory()["user"]["local"], {tag: model_preferences.default_label(tag)})
+
     def test_repeating_pull_retries_a_deferred_engine_refresh(self):
         tag = "example:3b"
         model_preferences.save({**self.user, "local": {tag: tag}})

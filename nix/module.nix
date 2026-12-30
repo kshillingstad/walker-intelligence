@@ -131,6 +131,7 @@
     // lib.optionalAttrs (term.modelCache != null) {
       model_cache = {
         inherit (term.modelCache) registry;
+        ollama_host = term.modelCache.ollamaHost;
         hf_host = term.modelCache.hfHost;
         hf_root = term.modelCache.hfRoot;
       };
@@ -366,13 +367,18 @@ in {
       enable = lib.mkEnableOption "the headless wi command. Independent of the Walker menus";
       modelCache = lib.mkOption {
         default = null;
-        description = "Optional sources for explicit wi models pulls. No background downloads.";
+        description = "Optional sources for explicit model listings and pulls. No background downloads.";
         type = lib.types.nullOr (lib.types.submodule {
           options = {
             registry = lib.mkOption {
               type = lib.types.str;
               default = "";
               description = "Trusted private Ollama registry IPv4 address and port.";
+            };
+            ollamaHost = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Verified SSH alias for listing the registry host's Ollama tags on loopback port 11434.";
             };
             hfHost = lib.mkOption {
               type = lib.types.str;

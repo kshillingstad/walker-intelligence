@@ -10,7 +10,7 @@ COMMANDS = {
     "explain": ("wi.commands.explain", "Explain a piped log or one file: summary, evidence, next step"),
     "status": ("wi.commands.status", "Show which capabilities work in this session"),
     "image": ("wi.commands.image", "Make an image locally: wi image \"a lighthouse at dusk\""),
-    "models": ("wi.commands.models", "List local models or pull weights from a configured cache"),
+    "models": ("wi.commands.models", "List picker models, inspect the cache or pull weights"),
     "desk": ("wi.commands.desk", "Look at windows, focus or move one, switch workspace, open a web page (Hyprland)"),
     "agent": ("wi.commands.agent", "Answer a question that needs looking around, using opencode with a local model"),
     "launcher": ("wi.commands.launcher", "Ask from the Walker launcher: wi launcher ask|rows|act (used by its menu)"),

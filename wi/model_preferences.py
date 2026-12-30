@@ -35,6 +35,11 @@ def host_id(label, port):
 valid_tag = config.host_model
 
 
+def default_label(tag):
+    """Keep the model family and quantization visible within the picker's 80-character limit."""
+    return tag if len(tag) <= 80 else tag[:47] + "…" + tag[-32:]
+
+
 def _port(port):
     return type(port) is int and 1024 <= port <= 65535
 
@@ -74,7 +79,7 @@ def _normalize(user):
     if not isinstance(user, dict) or user.keys() - {"local", "hosts", "library", "cache"}:
         raise _invalid("Unknown model setting. Check wi/models.json.")
     cache = user.get("cache", {})
-    if (not isinstance(cache, dict) or cache.keys() - {"registry", "hf_host", "hf_root"} or
+    if (not isinstance(cache, dict) or cache.keys() - {"registry", "ollama_host", "hf_host", "hf_root"} or
             not all(isinstance(v, str) and 0 < len(v) <= 1024 and v.isprintable() for v in cache.values())):
         raise _invalid("Check the model cache settings. Credentials do not belong in this file.")
     library = user.get("library", "")

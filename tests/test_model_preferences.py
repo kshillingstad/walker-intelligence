@@ -105,6 +105,15 @@ class Preferences(unittest.TestCase):
                 profiles.save(invalid, self.env)
         self.assertEqual(profiles.inventory(self.env)["user"], self.extra)
 
+    def test_default_labels_fit_even_for_maximum_length_tags(self):
+        short = "a" * 80
+        long = "a" * 119 + ":12b-Q4KM"
+        self.assertEqual(profiles.default_label(short), short)
+        self.assertEqual(profiles.default_label(long), "a" * 47 + "…" + long[-32:])
+        self.assertTrue(config.host_label(profiles.default_label(long)))
+        with self.assertRaises(WiError):
+            profiles.validate({"local": {long: long}}, self.env)
+
     def test_llama_model_ids_are_exact(self):
         user = {"hosts": {"lab": {"backend": "llama.cpp", "port": 12000, "models": {"mini": "Mini", "mini:latest": "Latest"}}}}
         profiles.save(user, self.env)

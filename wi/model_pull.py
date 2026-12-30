@@ -26,12 +26,19 @@ IDEOGRAM = (
 FOLDERS = {"image": ("image",), "shared": ("image", "shared"), "llm": ("llm",), "3d": ("3d",)}
 
 
+def ssh_command(host, code):
+    """Run a standalone WI helper on a verified cache machine without forwarding."""
+    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", host):
+        raise WiError("cache_config", "Use a trusted SSH host alias for the model cache.", "", USAGE)
+    return ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
+            "-oForwardAgent=no", "-oConnectTimeout=8", "-oServerAliveInterval=20", "-oServerAliveCountMax=3",
+            "--", host, "python3 -I -S -B -c " + shlex.quote(code)]
+
+
 def _request(host, spec, src=None, dest=None):
     """Run the same single-purpose helper on the cache machine. No tunnel or persistent listener."""
     if host == "":
         return hf_store.serve(spec, src, dest)
-    if not isinstance(host, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", host):
-        raise WiError("cache_config", "Use a trusted SSH host alias for the model cache.", "", USAGE)
     code = Path(hf_store.__file__).read_text() + """
 import sys
 try:
@@ -44,9 +51,7 @@ except ValueError:
 except OSError:
     sys.exit(43)
 """.replace("REQUEST", repr(spec))
-    command = ["ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oClearAllForwardings=yes",
-               "-oForwardAgent=no", "-oConnectTimeout=8", "-oServerAliveInterval=20", "-oServerAliveCountMax=3",
-               "--", host, "python3 -I -S -B -c " + shlex.quote(code)]
+    command = ssh_command(host, code)
     result = subprocess.run(command, stdin=src or subprocess.DEVNULL, stdout=dest or subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=3600)
     if result.returncode == 41:

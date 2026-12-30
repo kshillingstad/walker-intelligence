@@ -179,7 +179,7 @@ option is null and the config key keeps its default.
 | `terminal.ollama.port` | port | unset | `ollama_port` | Port of the local Ollama. Required for chat and local work. |
 | `terminal.ollama.model` | string | `""` | `ollama_model` | An installed Ollama model: the assistant's default unless `terminal.agent.baseModel` or `terminal.assistant.models` say otherwise. |
 | `terminal.ollama.auto` | boolean | `false` | `ollama_auto` | Let `wi query` use the local model to interpret questions without `--think`. |
-| `terminal.modelCache` | submodule | unset | `model_cache` | Optional [Ollama registry and Hugging Face cache](MODELS.md#optional-model-cache) for explicit `wi models pull` requests. |
+| `terminal.modelCache` | submodule | unset | `model_cache` | Optional [Ollama registry and Hugging Face cache](MODELS.md#optional-model-cache) for `wi models cache` and `wi models pull`. |
 
 ### The engine: `terminal.assistant`
 

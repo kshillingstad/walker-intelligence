@@ -184,6 +184,20 @@ class ModelSettings(unittest.TestCase):
         d.save.emit("clicked")
         self.assertEqual(config.load(self.env)["engine_models"], ["base"])
 
+    def test_optional_label_for_a_long_server_tag(self):
+        tag = "example:" + "qa-" * 24 + "small"
+        d = self.add_server()
+        d.tag.set_text(tag)
+        d.save.emit("clicked")
+        self.assertEqual(config.load(self.env)["engine_hosts"]["home-server"]["models"][tag], profiles.default_label(tag))
+        d = self.open()
+        d.edit("home-server")
+        alias = d.options[tag][2]
+        self.assertEqual(alias.get_text(), "")
+        alias.set_text("My model")
+        d.save.emit("clicked")
+        self.assertEqual(config.load(self.env)["engine_hosts"]["home-server"]["models"][tag], "My model")
+
     def test_private_profile_and_tool_access_survive_reopen(self):
         d = self.add_server()
         _, check, alias, tools = d.options["extra:9b"]
