@@ -21,9 +21,15 @@ MAX_COMMAND, MAX_LINES, MAX_BYTES = 2000, 200, 24 * 1024
 SENSITIVE = re.compile(r"""(?:pass(?:word|phrase|wd)|pwd|secret|token|api[-_]?key|credentials?)["']?[ \t]*[:=]""", re.I)
 OPAQUE = re.compile(r"[A-Za-z0-9_.-]{160,}")
 
+# tmux 3.8 clears pane_pid after exit. Keep WI's launch ID on the retained
+# pane so links survive exit, but always use the real PID for a live pane.
+# A user option can contain arbitrary text. Only interpolate decimal digits.
+_RETAINED_PID = "#{?#{m/r:^[0-9]+$,#{@wi_launch_pid}},#{@wi_launch_pid},0}"
+PANE_PID = "?pane_pid,#{pane_pid},#{?pane_dead," + _RETAINED_PID + ",}"
+
 # Format only metadata, never pane titles, startup commands or client environments.
 FIELDS = ("pid", "session_id", "session_created", "session_attached", "window_id", "window_index",
-          "window_active", "pane_id", "pane_pid", "pane_active", "pane_dead", "pane_dead_status",
+          "window_active", "pane_id", PANE_PID, "pane_active", "pane_dead", "pane_dead_status",
           "session_name", "pane_current_command", "?pane_dead,#{pane_start_path},#{pane_current_path}")
 
 
@@ -179,7 +185,8 @@ def _start(ref, payload):
     """Inside the new window, retain even fast exits and check the destination before executing anything."""
     current = os.environ["TMUX_PANE"]
     try:
-        _call("set-option", "-p", "-t", current, "remain-on-exit", "on")
+        _call("set-option", "-p", "-t", current, "remain-on-exit", "on", ";",
+              "set-option", "-pF", "-t", current, "@wi_launch_pid", "#{pane_pid}")
         source = resolve(ref)
         destination = resolve(current)
         if destination["session_ref"] == source["session_ref"] and os.getcwd() == source["cwd"]:

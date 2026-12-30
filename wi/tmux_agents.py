@@ -17,7 +17,7 @@ NAMES = {"opencode": "OpenCode", "codex": "Codex", "claude": "Claude Code"}
 FILE = "tmux-agents.json"
 LIMIT = 32
 RECENT = 15 * 60
-_FIELDS = ("pid", "session_id", "session_created", "window_id", "window_index", "pane_id", "pane_pid",
+_FIELDS = ("pid", "session_id", "session_created", "window_id", "window_index", "pane_id", tmux.PANE_PID,
            "window_bell_flag", "pane_dead", "pane_dead_status", "pane_dead_time")
 _FORMAT = "\t".join("#{" + name + "}" for name in _FIELDS)
 

@@ -169,6 +169,10 @@ class TmuxIsolated(unittest.TestCase):
                 break
             time.sleep(0.03)
         self.assertTrue(job["dead"])
+        self.assertGreater(job["pid"], 1)
+        self.assertEqual(job["pid"], result["pid"])
+        self.assertEqual(self.command("display-message", "-pt", job["pane"], "#{@wi_launch_pid}").stdout.strip(),
+                         str(job["pid"]).encode())
         self.assertEqual(job["exit"], 13)
         text = tmux.read(result, self.env)
         self.assertIn("literal #{session_id}", text)
@@ -186,6 +190,14 @@ class TmuxIsolated(unittest.TestCase):
         with self.assertRaises(WiError):
             tmux.build(old, "echo stale", self.env)
         self.assertEqual(len(tmux.panes(self.env)), 1)
+
+    def test_retained_pid_cannot_replace_a_live_pid_or_add_rows(self):
+        source, = tmux.panes(self.env)
+        self.command("set-option", "-p", "-t", source["pane"], "@wi_launch_pid", "123")
+        self.assertEqual(tmux.resolve(source, self.env)["pid"], source["pid"])
+        self.command("set-option", "-p", "-t", source["pane"], "@wi_launch_pid", "12\n34\t56")
+        self.assertEqual(self.command("display-message", "-pt", source["pane"], tmux._RETAINED_PID).stdout, b"0\n")
+        self.assertEqual(tmux.panes(self.env), [source])
 
     def test_terminal_agent_bell_exit_and_stale_click(self):
         home = Path(self.env["HOME"])
