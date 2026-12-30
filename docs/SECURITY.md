@@ -103,6 +103,11 @@ attachments, earlier tool results, picture checks, working paths and system
 metadata. Models enabled for tools also receive your instructions, automatic
 lookups and subsequent tool results under your usual permissions. The
 connection applies to one conversation and one selected host and model.
+Saving a server profile grants no chat access. WI sends requests to a
+loopback port, so use a trusted forward and verify its destination.
+Picture generation runs on this device. **Check result** starts off for a
+private host. Enabling it can send the picture and prompt to that host.
+Even with checks off, a later chat turn can include the picture in history.
 Switching back to this device cannot recall data the host has already received.
 The host's logs and retention settings apply independently.
 

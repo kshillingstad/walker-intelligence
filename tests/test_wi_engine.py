@@ -19,7 +19,7 @@ import unittest
 from unittest import mock
 import warnings
 
-from wi import agent, asks, config, engine
+from wi import agent, asks, config, direct_activity, engine, model_preferences
 from wi.cli import main
 from wi.commands import chat, release
 from wi.result import UNAVAILABLE, USAGE, WiError
@@ -448,6 +448,116 @@ class Lifecycle(Case):
         self.assertEqual(sorted(s["id"] for s in client.sessions()), ["ses_busy"])
 
 
+class ApplyModels(Case):
+    LOCAL = {"local": {OTHER: "Other"}}
+    PRIVATE = {"hosts": {"home": {"label": "Home", "port": 19864, "models": {"base:9b": "Fast"}}}}
+
+    def test_refresh_is_lazy_and_idempotent(self):
+        model_preferences.save(self.LOCAL, self.env)
+        self.assertFalse(engine.apply_model_changes(self.env))
+        self.assertFalse((self.dir / "run/wi").exists())
+        self.assertEqual(self.started(), [])
+        svc = engine.ensure(self.env)
+        self.assertFalse(engine.apply_model_changes(self.env))
+        self.assertEqual(engine.ensure(self.env), svc)
+
+    def test_new_local_choice_uses_the_pinned_local_selector(self):
+        before = engine.ensure(self.env)
+        model_preferences.save(self.LOCAL, self.env)
+        self.assertTrue(engine.apply_model_changes(self.env))
+        c = self.client()
+        self.assertNotEqual(c.svc["pid"], before["pid"])
+        self.assertEqual([m["name"] for m in c.models()], ["base:9b", OTHER])
+        self.assertFalse(engine.status(self.env)["restart"])
+        made = c.create("other", model=OTHER)
+        self.assertEqual(made["model"], OTHER)
+        self.assertEqual(c.get(made["id"])["model_id"], OTHER + "-32k:local")
+        self.assertFalse(self.requests("/prompt"))
+
+    def test_added_local_model_works_without_the_default_and_can_be_revoked(self):
+        self.installed = [OTHER]
+        model_preferences.save(self.LOCAL, self.env)
+        c = self.client()
+        self.fails("agent_unavailable", c.create, "don't automatically choose an alternative")
+        made = c.create("explicitly use alternative", model=OTHER)
+        self.assertEqual(made["model"], OTHER)
+        model_preferences.save({}, self.env)
+        self.fails("engine_stale", c.send, made["id"], "model has been removed")
+        self.assertFalse(self.requests("/prompt"))
+
+    def test_remote_context_alias_disables_an_otherwise_available_local_tag(self):
+        model_preferences.save(self.LOCAL, self.env)
+        c = self.client()
+        self.assertTrue(c.models()[1]["available"])
+        self.installed.append(OTHER + "-32k")
+        agent.call.side_effect = lambda *a, **kw: (200, {"models": [{"name": tag} for tag in self.installed] +
+                                                     [{"name": OTHER + "-32k", "remote_model": "other"}]})
+        self.assertFalse(c.models()[1]["available"])
+
+    def test_changing_private_server_keeps_the_engine_until_explicit_refresh(self):
+        svc = engine.ensure(self.env)
+        model_preferences.save(self.PRIVATE, self.env)
+        self.fails("engine_outdated", engine.ensure, self.env)
+        self.assertTrue(engine.ours(self.state()))
+        self.assertEqual(self.state()["pid"], svc["pid"])
+        with mock.patch.object(engine.hosts, "_installed") as inventory:
+            self.assertTrue(engine.apply_model_changes(self.env))
+            self.assertFalse(engine.apply_model_changes(self.env))
+            inventory.assert_not_called()
+        client = self.client()
+        self.fails("host_confirmation", client.create, "a question", model="home@base:9b")
+        self.assertFalse(self.requests("/prompt"))
+
+    def test_changed_tool_policy_blocks_stale_grants_without_ending_the_turn(self):
+        model_preferences.save(self.PRIVATE, self.env)
+        c = self.client()
+        grant = ("home@base:9b", 19864, "ollama", False, "Home · Fast")
+        with mock.patch.object(engine.hosts, "reachable", return_value=True):
+            ident = c.create("hello", model=grant[0], confirmed_host=grant)["id"]
+            self.knobs(active=[ident])
+            new = dict(self.PRIVATE["hosts"]["home"], tool_models=["base:9b"])
+            model_preferences.save({"hosts": {"home": new}}, self.env)
+            self.fails("engine_outdated", engine.ensure, self.env)
+            self.fails("engine_stale", c.send, ident, "wait", confirmed_host=grant)
+            self.fails("engine_busy", engine.apply_model_changes, self.env)
+            self.assertTrue(engine.ours(self.state()))
+            self.assertFalse(self.requests("/prompt"))
+            self.knobs()
+            self.assertTrue(engine.apply_model_changes(self.env))
+
+    def test_active_chats_permissions_images_work_and_dispatch_keep_the_engine(self):
+        svc = engine.ensure(self.env)
+        model_preferences.save(self.LOCAL, self.env)
+        self.knobs(active=["ses_running"])
+        self.fails("engine_busy", engine.apply_model_changes, self.env)
+        self.knobs(permissions=[{"id": "per_ask", "sessionID": "ses_wait"}])
+        self.fails("engine_busy", engine.apply_model_changes, self.env)
+        self.knobs()
+        with direct_activity.track("ses_test", self.env):
+            self.fails("engine_busy", engine.apply_model_changes, self.env)
+        with engine._model_lock(config.load(self.env)):
+            self.fails("engine_busy", engine.apply_model_changes, self.env)
+        path = self.dir / "run/wi/work-1234abcd.json"
+        asks.write(path, json.dumps({"pid": os.getpid(), "pid_start": asks.proc_stat(os.getpid())[1]}))
+        self.fails("engine_busy", engine.apply_model_changes, self.env)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.state()["pid"], svc["pid"])
+        self.assertTrue(engine.ours(self.state()))
+        path.unlink()
+        self.assertTrue(engine.apply_model_changes(self.env))
+
+    def test_never_interrupt_an_unverified_engine(self):
+        svc = engine.ensure(self.env)
+        model_preferences.save(self.LOCAL, self.env)
+        self.knobs(permissions=None)
+        self.fails("engine_unverified", engine.apply_model_changes, self.env)
+        with mock.patch.object(engine, "ours", return_value=False):
+            self.fails("engine_unverified", engine.apply_model_changes, self.env)
+            self.fails("engine_unverified", engine.ensure, self.env)
+        self.assertEqual(self.state()["pid"], svc["pid"])
+        self.assertTrue(engine.ours(self.state()))
+
+
 class Configuration(Case):
     def generated(self, **more):
         self.configure(**more)
@@ -792,6 +902,36 @@ class Pictures(Case):
         self.assertEqual(self.turn("a cube", check=True)["check"]["verdict"], "match")       # asked for outright
         self.assertEqual(len(self.requests("/prompt")), 4)
 
+    def test_direct_generation_works_even_without_local_chat_weights(self):
+        engine.stop(self.env)
+        self.installed.clear()
+        agent.ensure_model.reset_mock()
+        self.c = engine.connect(self.env, image_only=True)
+        self.id = self.c.create("a cube", image_only=True)["id"]
+        self.assertIsNone(self.turn("a cube", check=False)["check"])
+        agent.ensure_model.assert_not_called()
+        self.assertEqual([r["body"].get("resume") for r in self.requests("/prompt")], [False])
+        self.fails("agent_unavailable", self.c.send, self.id, "normal chat")
+        self.fails("agent_unavailable", self.c.create, "another chat")
+        self.assertEqual(len(self.requests("/prompt")), 1)
+
+    def test_a_changed_check_model_keeps_the_picture_without_asking_the_other_model(self):
+        out = self.turn("a cube", check=True, check_model="other:9b")
+        self.assertEqual(out["check"]["verdict"], "unchecked")
+        self.assertIn("model changed", out["check"]["reason"])
+        self.assertTrue(Path(out["path"]).is_file())
+        self.assertEqual([r["body"].get("resume") for r in self.requests("/prompt")], [False])
+
+    def test_direct_turn_preserves_a_custom_step_count(self):
+        made = dict(self.generate("dusk"), steps=13)
+        with mock.patch("wi.image.generate", return_value=made) as generate:
+            self.c.image_turn(self.id, "dusk", check=False, steps=13)
+        self.assertEqual(generate.call_args.kwargs["steps"], 13)
+        mark = self.requests("/prompt")[0]["body"]["metadata"]["wi"]
+        self.assertEqual((mark["steps"], self.c.direct(mark)["steps"]), (13, 13))
+        for bad in (True, "13", 4.5, -1, 61):
+            self.assertNotIn("steps", self.c.direct(dict(mark, steps=bad)))
+
     def test_pausing_during_generation_keeps_the_picture_without_starting_a_check(self):
         marker = self.dir / "paused"
         self.configure(pause_file=str(marker), image_dir=str(self.pics))
@@ -852,8 +992,8 @@ class Pictures(Case):
 
 class PrivateHosts(Case):
     SERVER = {"label": "Home", "port": 19864, "models": {"base:9b": "Fast", "demo:12b": "Vision"}, "tool_models": ["base:9b"]}
-    CHAT = ("home@demo:12b", 19864)
-    TOOLS = ("home@base:9b", 19864)
+    CHAT = ("home@demo:12b", 19864, "ollama", False, "Home · Vision")
+    TOOLS = ("home@base:9b", 19864, "ollama", True, "Home · Fast")
 
     def setUp(self):
         super().setUp()
@@ -892,7 +1032,7 @@ class PrivateHosts(Case):
         self.configure(engine_hosts={"home": self.SERVER, "mini": {"label": "Home", "port": 19865,
                        "backend": "llama.cpp", "models": {"inkling-2-mini": "Mini"}}})
         client = self.client()
-        grant = ("mini@inkling-2-mini", 19865)
+        grant = ("mini@inkling-2-mini", 19865, "llama.cpp", False, "Home · Mini")
         self.fails("host_confirmation", client.create, "blocked", model=grant[0], confirmed_host=self.CHAT)
         with mock.patch.object(engine.hosts, "reachable", return_value=True):
             conversation = client.create("test", model=grant[0], confirmed_host=grant)
@@ -910,7 +1050,9 @@ class PrivateHosts(Case):
         ident = self.c.create("first")["id"]
         self.fails("host_confirmation", self.c.switch_model, ident, self.CHAT[0])
         self.c.switch_model(ident, self.CHAT[0], confirmed_host=self.CHAT)
-        for token in (None, self.TOOLS, (self.CHAT[0], 19865)):
+        for token in (None, self.TOOLS, self.CHAT[:2], (self.CHAT[0], 19865, *self.CHAT[2:]),
+                      (*self.CHAT[:2], "llama.cpp", *self.CHAT[3:]), (*self.CHAT[:3], True, self.CHAT[4]),
+                      (*self.CHAT[:4], "Another server · Vision")):
             self.fails("host_confirmation", self.c.send, ident, "blocked", confirmed_host=token)
         self.fails("host_confirmation", self.c.check, ident, "blocked")
         self.fails("host_confirmation", self.c.image_turn, ident, "blocked")

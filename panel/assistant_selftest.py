@@ -204,10 +204,17 @@ def selftest(app, win, backend, shot):
 
         win.search.set_text("fan")
         yield lambda: [r.session["id"] for r in win.rows()] == ["ses_fake3"], "search filters the list"
+        backend.client.find("ses_fake7").update(backend.client.chosen("lab/other:9b"))
         win.search.set_text("docker")
         yield lambda: [r.session["id"] for r in win.rows()] == ["ses_fake7"], "the engine's search adds what is not listed"
+        win.list.select_row(win.rows()[0])
+        yield lambda: win.current == "ses_fake7" and win.convo.loaded, "an older search result opens"
         win.search.set_text("")
         yield lambda: len(win.rows()) == 6, "clearing the search brings the list back"
+        win.refresh()
+        yield lambda: not win.listing, "refresh the recent list without the older chat"
+        check(win.title.get_text() == "Docker volumes from last year" and win.picker.get_label() == hostile
+              and win.check_picker.get_label() == hostile, "the older chat keeps its title, chat model and check model")
 
         check(win.key(None, Gdk.KEY_n, 0, Gdk.ModifierType.CONTROL_MASK), "Ctrl+N")
         check(win.current is None and win.pages.get_visible_child_name() == "empty" and not win.drawn, "a new conversation is blank")
@@ -317,9 +324,20 @@ def selftest(app, win, backend, shot):
         check(names == ["FLUX.1 Schnell · Fast", "FLUX.1 Dev · Quality", "sketch"] and win.preset_menu.get_selected() == 0 and win.preset == "fast",
               f"the presets are listed by label, the default chosen: {names}")
         check(not win.refrow.get_visible(), "no strength without a reference")
+        check(win.check_result.get_active() and win.check_picker.get_visible()
+              and win.check_picker.get_popover() is win.model_menu, "image checks expose the chat model without leaving Image")
+        check(win.go.get_label() == "Generate" and win.steps.get_value_as_int() == 4, "the action and sampling default are explicit")
+        win.steps.set_value(9)
+        check(win.reset_steps.get_sensitive(), "custom steps are resettable")
+        win.reset_steps.emit("clicked")
+        check(win.steps.get_value_as_int() == 4 and not win.reset_steps.get_sensitive(), "reset restores this preset")
+        win.check_result.set_active(False)
+        check(not win.check_picker.get_visible(), "a direct image needs no check model")
+        win.check_result.set_active(True)
         clipboard.set_content(Gdk.ContentProvider.new_for_value(Gdk.Texture.new_from_bytes(png)))
         win.paste_image()
         yield lambda: len(win.chips) == 1 and win.refrow.get_visible(), "a GTK clipboard texture works as an image-mode reference"
+        check(win.steps.get_value_as_int() == 8, "the reference has its own default step count")
         previous = win.chips[0]
         clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/gif", gif))
         win.entry.emit("paste-clipboard")
@@ -354,11 +372,14 @@ def selftest(app, win, backend, shot):
         win.preset_menu.set_selected(1)
         check(win.preset == "quality" and win.refrow.get_visible() and win.strength.get_value() == 0.8, "each preset has its own")
         win.strength.set_value(0.6)
+        win.steps.set_value(17)
         reference = win.chips[0]["path"]
         win.buffer.set_text("a blue cube on a white table")
         win.send()
         yield lambda: not win.busy() and kinds() == ["user", "image", "check"] * 2 and drawn("check", 1).words.get_text().startswith("Does not match: nothing"), "a picture that does not match says so"
         check(calls("image")[-1][3:] == ("quality", None, reference, 0.6) and len(drawn("user", 1).pictures) == 1, "the reference and strength went along, and the bubble shows the reference")
+        check(calls("image_options")[-1][1:] == (True, 17) and "17 steps" in drawn("image", 1).caption.get_text(),
+              "steps are captured before clearing the reference and shown under the result")
         check(win.image_mode and win.preset == "quality" and not win.chips and kept(first), "image mode and the preset stay; the first picture was not made again")
         original = drawn("user", 1).pictures[0]
         yield lambda: "reference" in original.buttons, "an earlier attachment can be used again"
@@ -371,6 +392,7 @@ def selftest(app, win, backend, shot):
         win.buffer.set_text("")
         drawn("check", 1).again.emit("clicked")
         yield lambda: not win.busy() and kinds() == ["user", "image", "check"] * 3, "Try again makes another"
+        check(calls("image_options")[-1][2] == 17, "retry keeps the original step override")
         check(calls("image")[-1][:4] + calls("image")[-1][5:] == calls("image")[-2][:4] + calls("image")[-2][5:] and calls("image")[-1][4] == "square"
               and len(calls("image")) == 4, "with the same words, preset, shape, reference and strength")
         # A picture takes a while: it holds up its own conversation, not the one looked at meanwhile.
@@ -391,10 +413,25 @@ def selftest(app, win, backend, shot):
         check(not win.busy() and win.go.get_visible() and "working" not in kinds() and making not in win.running, "which is still not busy")
         win.open(making)
         yield lambda: win.convo.loaded and kinds() == ["user", "image", "check"] * 4 and not win.busy(), "and the picture is in its own conversation"
+        win.preset_menu.set_selected(1)
+        win.buffer.set_text("keep this draft")
+        backend.presets = lambda: {"names": ["fast", "draft"], "default": "fast", "strength": {"fast": 0.75, "draft": None}}
+        win.load_settings(mode=False)
+        yield lambda: win.missing_preset == "quality" and not win.preset, "a removed model needs a replacement"
+        win.send()
+        check(not win.busy() and win.text() == "keep this draft" and win.image_notice.get_visible(),
+              "a folder change never sends the draft to another generator")
+        del backend.presets
+        win.load_settings(mode=False)
+        yield lambda: win.preset == "quality", "restoring a model remembers the selection"
+        win.buffer.set_text("")
         backend.presets = lambda: {"names": ["fast", "draft"], "default": "fast", "strength": {"fast": 0.75, "draft": None}}
         win.imaging.set_active(False)
         win.imaging.set_active(True)
-        yield lambda: win.presets["names"] == ["fast", "draft"] and win.preset_menu.get_model().get_n_items() == 2 and win.preset == "fast", "presets changed in the configuration show when image mode is switched on"
+        yield lambda: win.presets["names"] == ["fast", "draft"] and not win.preset, "presets changed in the configuration show when image mode is switched on"
+        win.preset_menu.set_selected(0)
+        check(win.preset == "fast" and not win.missing_preset and win.preset_menu.get_model().get_n_items() == 2,
+              "a replacement can be chosen")
         del backend.presets
         win.imaging.set_active(False)
         win.imaging.set_active(True)
@@ -1041,6 +1078,33 @@ def selftest(app, win, backend, shot):
             yield lambda: time.monotonic() - began[0] > 0.6 if began else began.append(time.monotonic()), "the window settles"
             check(win.snapshot(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n", "the window's own picture is saved")
 
+        win.new()
+        win.settings_loaded = False
+        backend.image_options.update(image_check=False, image_shape="tall", image_preset="fast")
+        win.do("image", {"image": "a direct image without chat inference"})
+        check(win.pending_image and not win.busy(), "the launcher waits for saved image settings")
+        win.load_settings()
+        yield lambda: not win.busy() and kinds() == ["user", "image", "check"], "direct picture without a check"
+        check(calls("image_only") and calls("image")[-1][3:5] == ("fast", "tall")
+              and calls("image_options")[-1][1] is False and drawn("check").words.get_text() == "Not checked",
+              "an unchecked picture can start a chat without preparing the text model")
+        win.review_in_images.set_active(True)
+        check(win.reviewing.get_active(), "prompt review in Tune matches the approvals menu")
+        win.reviewing.set_active(False)
+        check(not win.review_in_images.get_active(), "the approval toggle also updates Tune")
+        win.presets["edits"] = ["quality"]
+        win.presets["strength"]["quality"] = None
+        reference = [{"name": "boat.png", "path": "/example/boat.png", "kind": "image", "ours": False}]
+        win.set_chips(reference)
+        check(win.preset == "fast", "the saved choice wins when adding a reference")
+        win.explicit_preset = False
+        win.set_chips(reference)
+        check(win.preset == "quality" and win.go.get_label() == "Edit image" and not win.refrow.get_visible(),
+              "a first reference suggests an edit model without the variation slider")
+        win.set_chips([])
+        win.check_result.set_active(True)
+        win.imaging.set_active(False)
+        check(win.picker.get_popover() is win.model_menu, "the chat model menu returns to the chat toolbar")
         yield from private_hosts()
 
     def private_hosts():
@@ -1048,7 +1112,7 @@ def selftest(app, win, backend, shot):
         client, routed = backend.client, []
         host = {"name": "home@gemma3:12b", "host": "home", "host_label": "Home", "port": 11436, "id": "gemma3:12b",
                 "label": "Home · Gemma 3", "tools": False, "available": True, "default": False}
-        name, grant = host["name"], (host["name"], host["port"])
+        name, grant = host["name"], (host["name"], host["port"], "ollama", False, host["label"])
         tools = {**host, "name": "home@demo:9b", "id": "demo:9b", "label": "Home · Demo", "tools": True}
         client.offered.extend([host, tools, {**host, "name": "away@demo", "host": "away", "host_label": "Away", "port": 11437,
                                             "id": "demo", "label": "Away · Demo", "available": False, "note": "host offline"}])
@@ -1102,10 +1166,15 @@ def selftest(app, win, backend, shot):
               f"the attachment was sent and the grant belongs only to this chat: {first}, {win.host_grants}")
         win.imaging.set_active(True)
         check(win.host_banner.get_visible(), "image mode still shows where picture checks go")
+        check(not win.check_result.get_active() and "server" in win.image_notice.get_text(), "local checks do not grant private checks")
+        win.check_result.set_active(True)
+        check(win.check_picker.get_label() == "Home · Gemma 3" and "Home" in win.image_notice.get_text(),
+              "a private result check names its destination")
         win.buffer.set_text("a tall tree")
         win.send()
         yield lambda: not win.busy() and kinds()[-1:] == ["check"], "the picture is checked"
-        check(routed[-1] == ("image_turn", grant), "picture checks carry the same approval")
+        check(routed[-1] == ("image_turn", grant) and calls("image_options")[-1][1] and calls("check_model")[-1][1] == name,
+              "picture checks carry the selected model and approval")
         win.imaging.set_active(False)
         win.host_grants.clear()
         win.buffer.set_text("continue")
@@ -1114,7 +1183,7 @@ def selftest(app, win, backend, shot):
         check(routed[-1][0] == "image_turn", "no text leaves before reconnecting")
         win.host_dialog.confirm.emit("clicked")
         yield lambda: not win.busy() and calls("send")[-1][2] == "continue", "reconnecting sends the pending draft"
-        check(routed[-1] == ("send", grant), "the resumed conversation uses the approved host")
+        check(routed[-2:] == [("switch_model", grant), ("send", grant)], "reconnect reapplies the approved host's tool policy before sending")
         win.host_local.emit("clicked")
         yield lambda: not win.switching and not win.host_banner.get_visible(), "the conversation can return to this device"
         check(routed[-1] == ("switch_model", None) and first not in win.host_grants, "returning revokes the host grant")
@@ -1151,7 +1220,11 @@ def selftest(app, win, backend, shot):
         win.host_connect.emit("clicked")
         win.host_dialog.confirm.emit("clicked")
         yield lambda: ("reply", request, True) in calls("reply") and not win.busy(), "the selected tool policy resumes after connection"
-        check(routed[-1] == ("reply_permission", (tools["name"], tools["port"])), "approvals also carry the model and port")
+        check(routed[-1] == ("reply_permission", (tools["name"], tools["port"], "ollama", True, tools["label"])),
+              "approvals also carry the model, port and tool policy")
+        win.invalidate_models()
+        check(not win.picks and not win.host_grants and win.host_args(win.current) is None,
+              "stale server choices and grants disappear immediately on refresh")
         for method in methods:
             delattr(client, method)
 

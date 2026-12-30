@@ -9,7 +9,7 @@ its graphics memory. Without a runner, WI uses [ComfyUI](#comfyui).
 
 | How | Who writes the prompt |
 |---|---|
-| **Image mode** in the assistant window (the picture button) | You. The prompt goes straight to the image program. |
+| **[Image](ASSISTANT.md#image-mode)** in the assistant window | You. The prompt goes straight to the image program. |
 | `image: a red cube` (or `img:`) in the launcher | You. Opens a new conversation in image mode. |
 | `wi image "a red cube"` | You. Prints the saved path without starting a chat. |
 | **Image** in the [Ask panel](LEGACY.md#wi-ask-the-small-panel) | You. Shows the result without starting a chat. |
@@ -43,11 +43,14 @@ result with `xdg-open`; `--json` prints the result as data.
 
 ## Presets
 
-A **preset** is a name and the fixed arguments `sd-cli` gets for it: the model
-files as absolute paths, the sampler settings and memory flags.
+A **preset** gives `sd-cli` the model paths, sampler settings and memory flags.
+For automatic discovery, choose **Models and servers… → Model folder…**
+and add a [supported bundle](MODELS.md#image-bundles) under `image/`.
 
-In the assistant, click the picture button to put the image model picker
-where the chat model usually appears. It shows the configured presets.
+In the assistant, turn on **Image** to choose a preset. The app remembers
+your choice and shape. **Auto shape** follows a reference or makes a square.
+**Tune** lets you adjust steps and reuse a previous picture's seed.
+The [check model](#the-picture-check) has a separate picker.
 WI recognizes common FLUX.1, FLUX.2 Klein, FLUX 3 Image Klein and Z-Image Turbo filenames.
 Other models use their preset names. Set `presetOptions.<name>.label` to
 customize the entry in image mode, the picture approval card and the Ask panel.
@@ -74,7 +77,10 @@ programs.workstation-intelligence.terminal.image = {
   arguments followed by `-p PROMPT -s SEED -W WIDTH -H HEIGHT -o FILE`. The
   prompt is one argument, so one that starts with `-` or holds quotes,
   newlines or `$(…)` is only a prompt.
-- Steps and guidance come from the preset. There is no per-picture override.
+- **Tune → Steps** is available for runner presets with an explicit
+  `--steps` value from 1 to 60. A reference can have a different default
+  in `referenceArgs`. **Reset** restores the applicable default. **Try again**
+  keeps an override. Guidance always comes from the preset.
 - `wi image status` lists the presets and says which model files are missing.
   Choose a preset in image mode or on the picture approval card. The model's
   [image tool](TOOLS.md#image) advertises only a prompt and a reference.
@@ -124,7 +130,9 @@ If it sets `reference = "edit"` and there is no separate `edit` preset, WI
 resolves older `edit` recipes to `quality`. The same seed can produce a
 different picture after changing models. When the assistant calls the
 image tool with a reference and no preset or strength, WI prefers an
-instruction editing preset. The CLI and image mode keep their own defaults.
+instruction editing preset. Image mode also selects an edit preset when
+you add a reference unless you already chose a model or restored a version.
+The CLI keeps its own default.
 
 Read the [model license](https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md#L179)
 before use. Section 2(e) sets filtering or output review conditions for
@@ -136,8 +144,8 @@ WI's prompt review and visual match check serve different purposes.
 A **reference** is one picture to start from. Choose it with `+` in image
 mode or `--ref PATH` on the command line. To reuse an earlier attachment,
 choose **Use as reference** under its preview in the chat. This switches to
-image mode and loads the picture. Type your description and press **Send**.
-The same button appears below pictures made directly in image mode.
+image mode and loads the picture. You can also paste a picture with
+**Ctrl+V**. The newest picture replaces the reference.
 
 Use a regular PNG, JPEG or WebP file up to 32 MB. The image program gets a
 private copy after `wi` checks the file's first bytes. Remove documents and
@@ -149,13 +157,14 @@ unsent. Check free space and write access to the engine's cache, then retry.
 For an older chat with a missing path, use **Use as reference** or attach
 the picture again.
 
-**Strength** (0.05 to 1) is how far the new picture may move from the
-reference; the default is the preset's, else 0.75. Without a size, the picture
-takes the nearest of the three shapes to the reference's own.
+- **Generate** with the **Change** slider makes a variation. Describe the
+  entire picture. Strength (0.05 to 1) controls how far it may move from the
+  reference. The default is the preset's strength or 0.75.
+- **Edit image** uses a preset with `reference = "edit"`. For an instruction
+  model, try “make the cube blue”. [FLUX 3 Image Klein](#flux-3-image-klein)
+  works best with a full description of the edited scene.
 
-With the default reference mode, describe the whole picture you want. For
-a change such as "make the cube blue", use a preset with an instruction
-model and `reference = "edit"`.
+With **Auto shape**, WI chooses the closest of the three shapes to the reference.
 
 Per-preset options say what a preset does with a reference:
 
@@ -178,21 +187,23 @@ programs.workstation-intelligence.terminal.image.presetOptions = {
 
 ## The picture check
 
-After a picture is made directly in a conversation (image mode, or
-`wi chat --image`), the conversation's model is asked once, with the picture,
-whether it shows what was asked for. It must answer one line: `match`,
-`partial` or `mismatch`, and a short reason. Anything else, a failure, or 90
-seconds without an answer leaves the picture "not checked". Pausing before
-the check starts keeps the generated picture and skips the check.
+Turn on **Check result** before generating to ask the selected chat model
+to compare the finished picture with your prompt. Changing the model beside
+this checkbox also changes the chat model. The check returns `match`,
+`partial` or `mismatch` with a short reason. It can be wrong and never
+triggers another render. A failed check, a pause before it starts or a
+90-second timeout leaves the saved picture unchecked.
 
-This is a visual match check. It can be wrong and never triggers another
-render. Turn it off with `terminal.image.check = false`, or for one picture
-with `wi chat --image --no-check`.
-
-**Where the picture goes.** The check sends the prompt and picture to
-the conversation's selected model, including a private host you connected.
-Disabling the check still leaves both in the chat for later turns. To
-generate outside chat, use `wi image` or the Ask panel's Image mode.
+- **On this device**, WI remembers the checkbox. Its initial value comes
+  from `terminal.image.check` (default true). Turn it off to render directly
+  in an on-device chat without loading a chat model.
+- **On a private server**, checks start off. Enabling a check sends the
+  picture and prompt to that server. The app never saves this permission
+  across restarts. Even with checks off, the picture and prompt stay in
+  the conversation and can reach the server in a later turn.
+- **On the command line**, `wi chat --image` follows `terminal.image.check`.
+  Use `wi chat --image --no-check` to skip one check. To generate outside
+  chat, use `wi image` or the Ask panel's Image mode.
 
 ## What the program does while it runs
 
@@ -213,11 +224,10 @@ generate outside chat, use `wi image` or the Ask panel's Image mode.
 
 Pictures are saved in `image_dir` (default `~/Pictures/wi`) as
 `<date>-<time>-<seed>.png`. The name never contains anything from the prompt.
-Beside each is a `.json` sidecar file with the prompt, seed, preset, size and,
-when one was used, the reference's name and the strength. Delete the two files
-to delete a picture; `wi` keeps no other index of them. A picture made in a
-conversation is also stored inside that conversation in the engine's own data
-(see [SECURITY.md](SECURITY.md#what-is-stored-and-for-how-long)).
+A `.json` file beside each picture contains the prompt, seed, preset, size,
+any step override and, where applicable, the reference name and strength.
+Delete both files to remove the saved picture and its recipe. Pictures made
+in a conversation have a [separate copy in chat history](SECURITY.md#what-is-stored-and-for-how-long).
 
 ## ComfyUI
 

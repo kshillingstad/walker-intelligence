@@ -6,6 +6,7 @@ Its configuration is generated here into the runtime directory, so the user's ow
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -14,7 +15,7 @@ import sys
 import threading
 import time
 
-from wi import asks, config
+from wi import asks, config, ollama
 from wi.image import call
 from wi.render import clean
 from wi.result import FAILURE, UNAVAILABLE, USAGE, WiError
@@ -126,13 +127,32 @@ def write_config(cfg, env):
     return target
 
 
+def local_tags(reply):
+    """Return chat tags and rejected aliases. A duplicate local row cannot override a remote row."""
+    rows = reply.get("models") if isinstance(reply, dict) else None
+    if not isinstance(rows, list) or reply.get("error"):
+        raise WiError("agent_unavailable", "Could not verify local Ollama models.", "", UNAVAILABLE)
+    have, blocked = set(), set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(name := row.get("name"), str):
+            continue
+        if not ollama._chat_capable(row) or re.search(r"[-:]cloud\b", name, re.I):
+            blocked.add(known(name).casefold())
+        else:
+            have.add(known(name))
+    return {tag for tag in have if tag.casefold() not in blocked}, blocked
+
+
 def ensure_model(cfg, base=None):
     """Create the derived large-context model when it is missing. A missing base model is the user's to pull."""
     base = base or cfg["agent_base_model"] or cfg["ollama_model"]
     url, name = f"http://127.0.0.1:{cfg['ollama_port']}", model_name(cfg, base)
     try:
-        _, tags = call("GET", url + "/api/tags", timeout=5)
-        have = {known(m.get("name", "")) for m in tags.get("models", []) if isinstance(m, dict)}
+        code, tags = call("GET", url + "/api/tags", timeout=5)
+        have, blocked = local_tags(tags if code == 200 else None)
+        if any(known(tag).casefold() in blocked for tag in (name, base)):
+            raise WiError("agent_unavailable", "This Ollama tag or its context copy is not a local chat model.",
+                          "Select an installed on-device chat model.", UNAVAILABLE)
         if known(name) in have:
             return name
         if known(base) not in have:

@@ -136,7 +136,9 @@ class FakeClient:
         self.calls.append(("switch", ident, name))
         return self.chosen(name)
 
-    def create(self, text, agent="assistant", directory=None, kind="chat", model=None):
+    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, image_only=False):
+        if image_only:
+            self.calls.append(("image_only", True))
         self.count += 1
         made = {"id": f"ses_made{self.count}", "title": engine.title_of(text), "updated": time.time(), "preview": "", "running": False, "directory": "/tmp/example", "kind": kind,
                 "remote": False, **self.chosen(model)}
@@ -260,11 +262,15 @@ class FakeClient:
         self.reply_permission(ident, request, True)
         return dict(asked)
 
-    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None, seed=None, cancel=None):
+    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None,
+                   seed=None, cancel=None, *, steps=None, check_model=None):
         """A picture made directly, the way the engine records one: the user's message with the picture, then wi's
         question and the model's verdict ("mismatch" when the words say blue: the stand-in picture never is)."""
         session, progress = self.find(ident), progress or (lambda text: None)
         self.calls.append(("image", ident, prompt, preset, size, ref, strength))
+        self.calls.append(("image_options", check, steps))
+        if check:
+            self.calls.append(("check_model", check_model))
         if seed is not None:
             self.calls.append(("seed", seed))
         for step in ("Loading the model…", "Step 1 of 2", "Step 2 of 2"):
@@ -276,6 +282,8 @@ class FakeClient:
         png(path, 200, 200)
         direct = {"preset": preset or "fast", "size": size or "square", "seed": n if seed is None else seed, "seconds": 0.4, "strength": strength, "unused_words": None,
                   "path": str(path), "reference": ref or "", "had_reference": bool(ref)}
+        if steps is not None:
+            direct["steps"] = steps
         self.threads[ident].append({"id": f"msg_pic{n}", "role": "user", "time": time.time(), "direct": direct, "parts": [
             {"type": "text", "text": prompt}, {"type": "image", "path": str(path), "mime": "image/png", "name": path.name, "source": "user", "reason": ""}]})
         self.queue.put({"type": "session", "session": ident, "what": "prompt"})
@@ -330,6 +338,7 @@ class FakeEngine:
     def __init__(self, folder, up=True, approval="ask"):
         self.folder, self.up, self.client, self.is_paused, self.heard, self.mode = Path(folder), up, None, False, [], approval
         self.reviewing, self.probes = False, 0
+        self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None}
         PLACES.update(work=str(self.folder / "wi-work"), pictures=str(self.folder))
 
     def paused(self):
@@ -342,7 +351,7 @@ class FakeEngine:
         self.probes += 1
         return self.up
 
-    def connect(self):
+    def connect(self, *, image_only=False):
         self.up = True
         self.client = self.client or FakeClient(self.folder)
         return self.client
@@ -364,7 +373,15 @@ class FakeEngine:
     def presets(self):
         return {"names": ["fast", "quality", "sketch"], "default": "fast",
                 "labels": {"fast": "FLUX.1 Schnell · Fast", "quality": "FLUX.1 Dev · Quality"},
+                "steps": {"fast": 4, "quality": 20}, "reference_steps": {"fast": 8, "quality": 20},
                 "strength": {"fast": 0.75, "quality": 0.8, "sketch": None}}
+
+    def image_settings(self):
+        return dict(self.image_options)
+
+    def set_image_settings(self, changes):
+        self.image_options.update(changes)
+        return True
 
     def approval(self):
         return self.mode
@@ -391,6 +408,10 @@ class FakeEngine:
         """The engine restarted by something else: the old stream just ends, and the new server holds one more conversation."""
         old, self.client = self.client, FakeClient(self.folder)
         self.client.generation = (old.generation if old else 0) + 1
+        # The window retains resolved permissions across reconnects. Like the
+        # real engine, never reuse their IDs for new requests.
+        if old:
+            self.client.count = old.count
         self.client.listing.insert(0, {**self.client.chat(8, "Asked while the window looked away", 0, "It was answered by the new engine."), "updated": time.time()})
         if old:
             old.queue.put(None)

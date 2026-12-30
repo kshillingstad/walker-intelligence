@@ -31,7 +31,7 @@ UNBROKEN, RUN, DRAWN_BUBBLE, PICTURE_SIDE, PICTURE_PIXELS, LABEL = 200, 4000, 12
 PROMPT_LIMIT, REF_BYTES = 6000, 32 * 1024 * 1024         # wi.image's own limits, repeated here so the window need not import it
 DOC_BYTES, INLINE_CHARS, DOC_FILES, SNIFF = 200 * 1024 * 1024, 12_000, 8, 65536       # a document: its size, what is sent inline, how many, what is read to tell its type
 HINT = "Ask about this computer, attach a file or make an image."
-ASK, DESCRIBE = "Ask anything", "Describe a picture: your words go to the image program whole"
+ASK, DESCRIBE = "Ask anything", "Describe the picture to generate on this device"
 USAGE_TEXT = """usage: wi-assistant [--session ID | --new | --image TEXT | --toggle | --quit] [--snapshot PATH]
 
 The assistant window. A second call is handed to the window that is already open.
@@ -213,7 +213,7 @@ def line_markup(line):
     return inline(line)
 
 
-def markdown_blocks(text, limit):
+def markdown_blocks(text, limit, *, closed_only=False):
     """Yield (language, source) for each code block and (None, line) for ordinary text.
 
     A fence starting within the display limit still needs its entire body for copying.
@@ -228,7 +228,8 @@ def markdown_blocks(text, limit):
         if m := FENCE.match(line):
             while at < len(lines) and not (lines[at].strip().startswith(m[1]) and not lines[at].strip().strip(m[1][0])):
                 at += 1
-            yield m[2].lower(), "\n".join(lines[start + 1:at])
+            if not closed_only or (at < len(lines) and FENCE.fullmatch(lines[start].rstrip())):
+                yield m[2].lower(), "\n".join(lines[start + 1:at])
             at += 1
         elif line.lstrip().startswith("|") and line.rstrip().endswith("|") and len(line.strip()) > 1:
             while at < len(lines) and lines[at].lstrip().startswith("|"):
@@ -251,6 +252,31 @@ def inline_snippets(markdown):
                 if len(snippets) == 24:
                     return list(snippets)
     return list(snippets)
+
+
+def scad_source(markdown):
+    """Offer a file only for one complete, explicitly tagged OpenSCAD block."""
+    if not re.search(r"scad", markdown, re.I):
+        return None
+    blocks = [code for lang, code in markdown_blocks(plain(markdown, keep_tabs=True), len(markdown), closed_only=True)
+              if lang in ("openscad", "scad")]
+    if len(blocks) == 1 and blocks[0].strip():
+        return blocks[0] + "\n"
+    return None
+
+
+def save_scad(path, source):
+    """Create private source at the chooser's destination. Never interpret or run it."""
+    if not path or not os.path.isabs(path) or Path(path).suffix.lower() != ".scad":
+        raise WiError("invalid_argument", "Choose a local file ending in .scad.")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(source)
+    except FileExistsError:
+        raise WiError("file_exists", "That name is already in use. Choose a new .scad file.") from None
+    except OSError:
+        raise WiError("save_failed", "Could not save the OpenSCAD file. Check the folder and free space.") from None
 
 
 def segments(text, limit=DRAWN):
@@ -754,7 +780,10 @@ def kept_settings(env):
         if target and target.is_file() and target.stat().st_size < 4096:
             data = json.loads(target.read_text())
             if isinstance(data, dict):
-                return {k: v for k, v in data.items() if (k == "approval" and v in config.APPROVAL_MODES) or (k == "review" and v is True)}
+                return {k: v for k, v in data.items() if (k == "approval" and v in config.APPROVAL_MODES)
+                        or (k == "review" and v is True) or (k == "image_check" and type(v) is bool)
+                        or (k == "image_preset" and isinstance(v, str) and config.PRESET.fullmatch(v))
+                        or (k == "image_shape" and v in shape_names())}
     except (OSError, ValueError):
         pass
     return {}
@@ -771,13 +800,13 @@ def read_review(env):
 
 
 def write_settings(env, **changes):
-    """Keep the approval mode and the review switch in assistant.json, beside the wi config. False when it cannot be kept."""
+    """Share the approval and picture preferences without persisting per-chat grants."""
     if not (target := approval_file(env)):
         return False
     data = {**kept_settings(env), **changes}
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        engine.write_private(target, json.dumps({k: v for k, v in data.items() if v}) + "\n")
+        engine.write_private(target, json.dumps({k: v for k, v in data.items() if v or k == "image_check"}) + "\n")
     except OSError:
         return False
     return True
@@ -806,6 +835,8 @@ def verdict_text(item):
 def caption_of(direct):
     """A directly made picture's small print: the preset, how long it took, what it started from."""
     bits = [one_line(str(direct.get("preset") or ""), 32)]
+    if image_steps(direct):
+        bits.append(f"{direct['steps']} steps")
     if isinstance(direct.get("seconds"), (int, float)):
         bits.append(f"{direct['seconds']:g} s")
     if direct.get("had_reference"):
@@ -823,6 +854,12 @@ def tool_caption(output):
 
 def shape_names():
     return ["auto", "square", "wide", "tall"]
+
+
+def image_steps(recipe):
+    """Only reuse a supported step count from a recorded generation."""
+    steps = recipe.get("steps")
+    return {"steps": steps} if type(steps) is int and 1 <= steps <= 60 else {}
 
 
 def preset_labels(presets):
@@ -925,7 +962,8 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                                        saved=direct.get("path") or "", cache=shown[0].get("path") or ""))
                     check = {"kind": "check", "key": f"{mid}:check", "state": "unchecked", "reason": "",
                              "request": {"text": plain(words), "preset": direct.get("preset") or None, "size": direct.get("size") or None,
-                                         "ref": ref or None, "strength": direct.get("strength") if ref else None, "path": path}}
+                                         "ref": ref or None, "strength": direct.get("strength") if ref else None, "path": path,
+                                         **image_steps(direct)}}
                     out.append(check)
                 continue
             said, docs, _ = split_sent(plain(words))
@@ -1438,7 +1476,8 @@ def versions(messages):
                 words = plain("\n".join(p.get("text") or "" for p in parts if p.get("type") == "text"))
                 ref = direct.get("reference") or None
                 out.append({"key": f"{mid}:made", "path": path, "prompt": words, "preset": direct.get("preset") or None, "size": direct.get("size") or None,
-                            "seed": number(direct.get("seed")), "ref": ref, "strength": number(direct.get("strength")) if ref else None})
+                            "seed": number(direct.get("seed")), "ref": ref, "strength": number(direct.get("strength")) if ref else None,
+                            **image_steps(direct)})
         elif m.get("role") == "assistant":
             tool, count = None, 0
             for p in parts:
@@ -1717,8 +1756,11 @@ class Engine:
     def running(self):
         return engine.status(self.env)["state"] == "running"
 
-    def connect(self):
-        return engine.connect(self.env)
+    def connect(self, *, image_only=False):
+        return engine.connect(self.env, image_only=image_only)
+
+    def apply_model_changes(self):
+        return engine.apply_model_changes(self.env)
 
     def cache(self):
         return engine.prepare(config.load(self.env))["cache"]
@@ -1726,6 +1768,10 @@ class Engine:
     def models(self):
         """The configured models before the engine is there; with it, its client says more."""
         return [{**m, "note": "" if m["available"] else "not installed"} for m in engine.models(config.load(self.env))]
+
+    def model_files(self):
+        from wi import model_preferences
+        return model_preferences.candidates(self.env)[0]
 
     def voice(self, action):
         """Start or stop a recording whose words come back here ("print" mode), with whichever wi.voice is installed."""
@@ -1747,9 +1793,36 @@ class Engine:
         from wi import image
         cfg = config.load(self.env)
         names, able = image.presets(cfg), image.with_reference(cfg)
+        watch = []
+        if cfg.get("model_library"):
+            root = Path(cfg["model_library"])
+            folder = root / "image"
+            try:
+                if root.resolve() == root and root.is_dir():
+                    watch.append(str(root))
+                    if not folder.is_symlink() and folder.is_dir():
+                        watch.append(str(folder))
+                        for i, child in enumerate(folder.iterdir()):
+                            if i > 1024 or len(watch) >= 66:
+                                break
+                            if not child.name.startswith(".") and not child.is_symlink() and child.is_dir():
+                                watch.append(str(child))
+            except (OSError, RuntimeError):
+                pass
         return {"names": names, "default": image.default_preset(names) if names else "", "edits": image.edit_presets(cfg),
+                "watch": sorted(watch), "library_notes": cfg.get("library_notes", []),
                 "labels": {n: image.preset_label(cfg, n) for n in names},
+                "steps": {n: image.sampling_steps(cfg, n) for n in names},
+                "reference_steps": {n: image.sampling_steps(cfg, n, reference=True) for n in names},
                 "strength": {n: image.options(cfg, n)["strength"] if n in able and image.options(cfg, n)["reference"] == "init" else None for n in names}}
+
+    def image_settings(self):
+        saved = kept_settings(self.env)
+        return {"image_check": saved.get("image_check", config.load(self.env)["image_check"]),
+                "image_preset": saved.get("image_preset"), "image_shape": saved.get("image_shape", "auto")}
+
+    def set_image_settings(self, settings):
+        return write_settings(self.env, **settings)
 
     def approval(self):
         """The approval mode: what was chosen in the window, else the configured default."""

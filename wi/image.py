@@ -49,6 +49,7 @@ RUNNER_MISSING = re.compile(r"init model loader from file failed: '([^']*)'")
 LORA = re.compile(r"<(?=[\s<]*lora\s*:)", re.I)
 # What the program was measured to read whole (T5 encodes a long description in chunks); a longer one is refused, not cut.
 PROMPT_LIMIT, REF_BYTES, STRENGTH, DEFAULT_STRENGTH = 6000, 32 * 1024 * 1024, (0.05, 1.0), 0.75
+STEPS = (1, 60)
 REF_KINDS = {"png": ".png", "jpeg": ".jpg", "webp": ".webp"}
 stopped = lambda: WiError("image_failed", "The image was stopped before it was finished.")
 NO_SERVER = "Nothing to stop: images are made by a program that exits after each picture and holds no memory."
@@ -110,6 +111,9 @@ def models(cfg):
 
 def presets(cfg):
     """The preset names on offer: the ones configured for the program, or ComfyUI's two."""
+    if cfg.get("model_library") and "library_notes" not in cfg:
+        from wi import image_library
+        cfg["library_notes"] = image_library.apply(cfg, Path(cfg["model_library"]))
     return list(cfg["image_runner_presets"]) if cfg["image_backend"] == "runner" else list(PRESETS)
 
 
@@ -145,6 +149,46 @@ def options(cfg, preset):
     """A preset's options with their defaults: {"reference": "init" | "edit" | "", "reference_args", "strength", "prompt_words"}."""
     return {"reference": "init", "reference_args": [], "strength": DEFAULT_STRENGTH, "prompt_words": None,
             **cfg["image_runner_options"].get(preset, {})}
+
+
+def _split_steps(cfg, preset, reference):
+    """Return sd-cli's last configured step count and the remaining arguments in order."""
+    if cfg["image_backend"] != "runner" or preset not in cfg["image_runner_presets"]:
+        return None, []
+    args = cfg["image_runner_presets"][preset]
+    if reference:
+        opts = options(cfg, preset)
+        if not opts["reference"]:
+            return None, []
+        args = args + opts["reference_args"]
+    steps, other = None, []
+    args = iter(args)
+    for flag in args:
+        if flag == "--steps":
+            value = next(args, "")
+        elif flag.startswith("--steps="):
+            value = flag.partition("=")[2]
+        else:
+            other.append(flag)
+            continue
+        if not re.fullmatch(r"[0-9]{1,2}", value) or not STEPS[0] <= int(value) <= STEPS[1]:
+            return None, []
+        steps = int(value)
+    return steps, other
+
+
+def sampling_steps(cfg, preset, reference=False):
+    """Steps for this exact runner recipe, or None when the app cannot adjust them."""
+    return _split_steps(cfg, preset, reference)[0]
+
+
+def _with_steps(cfg, preset, reference, steps):
+    if type(steps) is not int or not STEPS[0] <= steps <= STEPS[1]:
+        raise WiError("invalid_argument", f"Choose a whole number of steps from {STEPS[0]} to {STEPS[1]}.", "", USAGE)
+    count, args = _split_steps(cfg, preset, reference)
+    if count is None:
+        raise WiError("invalid_argument", "This preset does not support changing the number of steps.", "", USAGE)
+    return [*args, "--steps", str(steps)]
 
 
 def with_reference(cfg):
@@ -374,9 +418,10 @@ def render_once(url, graph, cfg, progress):
     return request("GET", f"{url}/view?{query}", timeout=60)
 
 
-def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None, ref=None, strength=None, cancel=None):
+def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None, ref=None, strength=None, cancel=None, *, steps=None):
     """One picture. `ref` is a picture to start from (the program only) and `strength` how far to move away from it,
     0 to 1 (default: the preset's). Without a size the picture takes the reference's shape, else it is square.
+    `steps` overrides the sampling count for this picture only on runner presets with an explicit step count.
     `cancel` is an Event: once set, this request (the program only) gives up its place in the queue or ends its own run."""
     progress = progress or (lambda text: None)
     if not isinstance(prompt, str) or not prompt.strip():
@@ -392,6 +437,8 @@ def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None,
         raise WiError("invalid_argument", f"“{clean(str(preset), True)[:40]}” is not an image preset.", "Presets: " + ", ".join(names), USAGE)
     if size is not None and size not in SIZES:
         raise WiError("invalid_argument", f"Choose a size from {', '.join(SIZES)}.", "", USAGE)
+    if steps is not None:
+        _with_steps(cfg, preset, ref is not None, steps)  # Reject unsupported requests before opening a file or server.
     if strength is not None and (ref is None or isinstance(strength, bool) or not isinstance(strength, (int, float))
                                  or not STRENGTH[0] <= strength <= STRENGTH[1]):
         raise WiError("invalid_argument", f"The strength is a number from {STRENGTH[0]} to {STRENGTH[1]:g}, with a reference picture.", "", USAGE)
@@ -407,7 +454,7 @@ def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None,
         seed = random.getrandbits(32)
     config.refuse_if_paused(cfg)
     if cfg["image_backend"] == "runner":
-        return generate_runner(cfg, prompt, preset, size, seed, progress, env, source, strength, cancel)
+        return generate_runner(cfg, prompt, preset, size, seed, progress, env, source, strength, cancel, steps=steps)
     url, names = base_url(cfg), models(cfg)
     started = clock()
     ensure_server(env, progress=progress)
@@ -468,20 +515,22 @@ def runner_files(cfg, preset):
 
 def runner_status(cfg):
     """Whether the program and each preset's files are there. Names only, never the full argument lists."""
+    names = presets(cfg)
     program, lines, ok = cfg["image_runner"], [], bool(cfg["image_runner"]) and os.access(cfg["image_runner"], os.X_OK)
-    presets, first = {}, default_preset(list(cfg["image_runner_presets"]))
-    for preset in cfg["image_runner_presets"]:
+    inventory, first = {}, default_preset(names)
+    for preset in names:
         files = runner_files(cfg, preset)
         missing = [name_of(f) for f in files if not os.path.isfile(f)]
-        presets[preset] = {"configured": True, "default": preset == first, "files": [name_of(f) for f in files], "missing": missing}
+        inventory[preset] = {"configured": True, "default": preset == first, "files": [name_of(f) for f in files], "missing": missing}
         lines.append(f"{preset}{' (default)' if preset == first else ''}: " + ("missing " + ", ".join(missing) if missing
-                                                                            else "ready" + (f" ({', '.join(presets[preset]['files'])})" if files else "")))
-    state = ("unconfigured" if not program or not presets
-             else "ready" if ok and not any(p["missing"] for p in presets.values()) else "incomplete")
+                                                                            else "ready" + (f" ({', '.join(inventory[preset]['files'])})" if files else "")))
+    state = ("unconfigured" if not program or not inventory
+             else "ready" if ok and not any(p["missing"] for p in inventory.values()) else "incomplete")
+    lines.extend(cfg.get("library_notes", []))
     lines = lines or ["No preset is configured (image_runner_presets)."]
     head = ("No image program is configured (image_runner)." if not program else "The image program is not installed."
             if not ok else "The image program runs once per picture and exits; nothing stays loaded.")
-    return {"backend": "runner", "state": state, "program": name_of(program), "presets": presets, "detail": "\n".join([head] + lines)}
+    return {"backend": "runner", "state": state, "program": name_of(program), "presets": inventory, "detail": "\n".join([head] + lines)}
 
 
 def die_with_parent():
@@ -604,7 +653,7 @@ def take_turn(folder, wait, progress, cancel=None):
         sleep(0.2)
 
 
-def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=None, strength=None, cancel=None):
+def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=None, strength=None, cancel=None, *, steps=None):
     """One picture from the configured program. It writes a hidden temporary PNG in the image folder, renamed when whole."""
     seed, program, fixed = int(seed), cfg["image_runner"], cfg["image_runner_presets"].get(preset)
     if not 0 <= seed < 2 ** 32:
@@ -625,12 +674,12 @@ def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=
     except OSError as e:
         raise WiError("image_failed", f"Could not save the image: {clean(e.strerror or e, True)}.", "Check image_dir.") from None
     try:
-        return runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, running(env), source, strength, cancel)
+        return runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, running(env), source, strength, cancel, steps=steps)
     finally:
         os.close(turn)
 
 
-def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, mark, source=None, strength=None, cancel=None):
+def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, mark, source=None, strength=None, cancel=None, *, steps=None):
     """The run itself, with the folder's lock held: so the name is free and stays this request's.
     A reference is handed over as a private copy of the bytes that were checked, under a name made here."""
     program, fixed, opts = cfg["image_runner"], cfg["image_runner_presets"][preset], options(cfg, preset)
@@ -655,11 +704,15 @@ def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, sta
             pass
     width, height = SIZES[size]
     # Each value is one argument after its flag, so a prompt that starts with "-" or holds quotes or newlines stays a prompt.
-    # With a reference the preset's extra arguments come after its own, so a later --steps wins; "edit" presets take the
-    # picture as -r (an instruction model), the others as the picture to start from.
-    given = [] if not source else [*opts["reference_args"], *(["-r", str(copy_)] if opts["reference"] == "edit" else
-                                                              ["-i", str(copy_), "--strength", f"{strength:g}"])]
-    argv = [program, *fixed, *given, "-p", LORA.sub("", prompt), "-s", str(seed), "-W", str(width), "-H", str(height), "-o", str(tmp)]
+    # Reference arguments follow the preset so their step count wins. An explicit override replaces both.
+    if steps is not None:
+        args = _with_steps(cfg, preset, source is not None, steps)
+        extra["steps"] = steps
+    else:
+        args = fixed + opts["reference_args"] if source else fixed
+    if source:
+        args.extend(["-r", str(copy_)] if opts["reference"] == "edit" else ["-i", str(copy_), "--strength", f"{strength:g}"])
+    argv = [program, *args, "-p", LORA.sub("", prompt), "-s", str(seed), "-W", str(width), "-H", str(height), "-o", str(tmp)]
     if not cfg["image_keep_llm"]:
         unload_ollama(cfg)
     retried = False

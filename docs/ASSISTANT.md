@@ -51,6 +51,9 @@ keeps its current colors.
   tables have their own buttons. Copying a block preserves indentation and tabs
   and leaves out the fences. **Copy command** on a tmux card copies the command
   without connecting or running it.
+- **Save .scad…** appears when a finished reply contains one complete code
+  block tagged `openscad` or `scad`. Choose a new local filename. WI saves
+  the editable source without running it. Review it before opening in OpenSCAD.
 - **Pictures** open in the chat when you click the preview. Use **1:1** to
   scroll at actual size, **Fit** to see the whole image and **F11** to switch
   fullscreen. **Escape** returns to your draft. A preview blocks chat and
@@ -89,19 +92,12 @@ keeps its current colors.
 - **Privacy and data** in the approvals menu lets you review and
   [delete local data](SECURITY.md#deleting). This is available with the
   engine stopped too.
-- **The model menu** beside the microphone names the model that answers and lists the configured ones
-  (`engine_models`, by their labels; see [the engine](#the-engine)); one that is not installed is greyed
-  and says so (opening the menu looks again, so a model pulled meanwhile can be chosen). With one model configured there is no menu. Choosing a model in an open conversation changes it from the
-  next message on, and a small note ("Switched to …") marks the place. With no conversation open the choice is for the
-  next new one. The window remembers the choice only until it is closed; the launcher and voice always use the
-  default. The first answer after a change takes a few seconds longer while Ollama swaps the models, shown as the usual
-  "Working…".
-- **Private hosts** appear in the same menu when [configured](CONFIGURATION.md#private-model-hosts).
-  Connecting authorizes that host and model for the selected chat. The banner identifies
-  the destination. **Use this device** switches back. New chats start on this device and
-  reopening the app requires a new connection before you continue a host chat.
-  If a connection drops, WI stops and lets you choose what to do. Host selection never
-  changes the launcher, voice, unattended errands or the separate work approval.
+- **The model menu** beside **Image** shows the current chat model, even
+  when only one is configured. Open it to refresh availability, switch the
+  next reply to a different model, or [add a model or server](#models-and-servers).
+  Unavailable models are greyed out. The window remembers your last on-device
+  choice for new chats until it closes. The launcher and voice use the
+  configured default.
 - **The work model menu** beside it (“Work: …”, shown when more than one work model is configured) names the model a
   hand-off to the work tool uses in this conversation: see [Work and remote models](#work-and-remote-models).
 - **Ask again** under a finished answer lists the other installed models. It starts a new conversation with the
@@ -109,6 +105,35 @@ keeps its current colors.
   are still there) and opens it, so the two answers sit next to each other in the list.
 - **The `?` button** beside the title shows the keys, and the approval menu has “What can it do?”: see
   [Keys](#keys) and [What it can do](#what-it-can-do).
+
+## Models and servers
+
+Open **Models and servers…** from the chat model menu or the approvals menu.
+Entries marked **Managed** come from your [configuration](CONFIGURATION.md#private-model-hosts).
+Choose **Model folder…** to [discover local files or import from a cache](MODELS.md).
+
+1. For another on-device Ollama model, choose **Edit models**. For a private
+   server, start a trusted tunnel first. Choose **Add server**, give it a name,
+   select Ollama or llama.cpp and enter the forwarded **Local port** on
+   `127.0.0.1`.
+2. Choose **List installed** and select models, or enter an exact tag or ID
+   and click **Add**. This sends no chat and downloads no weights. You can
+   give each model a short menu label.
+3. Private models start with **Chat only**. Enable **Tools** for a model to
+   let it request actions under your usual [approvals](#approvals) and
+   receive tool results.
+4. Finish any active work and choose **Save**. WI reloads the idle engine
+   if needed. Reconnect private servers and tmux sessions in each chat.
+
+Select a private model in the chat menu and confirm **Connect**. The
+server can receive the full conversation, including earlier messages,
+attachments and tool results. Start a new chat first to leave older content
+out. The banner shows the destination. **Use this device** switches back.
+
+Each new chat starts on this device. Switching models or closing the app
+ends the chat's connection grant. A dropped connection stops the request.
+Choosing a server leaves voice, unattended errands and separate work
+approvals unchanged.
 
 ## Keys
 
@@ -165,54 +190,48 @@ draft, expanded tool steps and focus in place.
 
 ## Image mode
 
-Click the picture button to switch the chat and work menus to an **image model** picker.
-Choose a [preset](IMAGES.md#presets) such as **FLUX.1 Schnell · Fast**. The row above the prompt
-controls shape (auto, square, wide or tall), seed and reference strength. **Send** passes up to
-6,000 characters directly to the image program. The window remembers your preset and shape until
-it closes. Turn image mode off to return to the same chat model.
+1. Turn on **Image** beside the input. Choose an [image model](IMAGES.md#presets)
+   and shape. **Auto shape** follows a reference or makes a square.
+2. Turn **Check result** off to render in an on-device chat without a
+   running chat model. Turn it on to have the model beside it
+   [compare the result with your prompt](IMAGES.md#the-picture-check).
+   Changing that model also changes the chat.
+3. Type up to 6,000 characters and press **Generate**. Your words go straight
+   to the image program.
 
-For pictures requested by the assistant, enable **Review picture prompts** in the approvals menu.
-The card lets you switch image models or edit the prompt before clicking **Make it**.
+A private server needs its own opt-in for checks. Even with checks off, a
+later chat turn can send the prompt and picture to the selected server.
 
-To reuse an attachment, click **Use as reference** under the picture in
-your message. This opens image mode and keeps your draft. Choose a preset
-that supports a reference and send when ready. If an old attachment has
-expired, attach the original again. When a picture cannot be saved for use
-by the tools, the app keeps the draft and explains the problem.
+WI remembers your chosen image model, shape and on-device check preference
+across restarts. Turn **Image** off to return to chat. The launcher shortcut
+`image: a red cube` (or `img:`) starts a new chat in image mode.
 
-In image mode the `+` chooses a **reference**: one picture (the newest replaces it) to start the new one from. A
-strength slider appears with it, set to the preset's own default (`image_runner_options`); it is not shown for a preset
-that takes no reference or takes it as an instruction model. A reference gives a new picture in the likeness of the old
-one, so describe all of what you want, not the change (see [IMAGES.md](IMAGES.md#reference-pictures)).
+### Edit or refine a picture
 
-A request shows as your bubble (with the reference, small), then the program's progress (“Loading the model…”,
-“Step 3 of 20”) with Stop, which ends this picture only (the program, or its wait behind another picture) and gives
-your words back. A picture in progress holds up its own conversation, not the others. Then the picture, with its preset,
-time and reference in small print, and one line under it: whether it matches the request, as the conversation's model
-judged it ([the check](IMAGES.md#the-picture-check)), with **Try again** (the
-same words, preset, shape and reference; a new picture) and **Use as reference** (the picture becomes the reference
-of your next request, and image mode stays on). The check is a hint and never makes anything by itself. The picture and
-its request are part of the conversation: switch image mode off and ask about it, and the model has seen it.
+- **Use as reference** below a picture opens image mode and keeps your draft.
+  You can also use **+** or paste one image. WI suggests an edit model when
+  available unless you already picked a preset. For **Edit image**, describe
+  the change following the [model's guidance](IMAGES.md#reference-pictures).
+  When the **Change** slider appears, describe the whole scene. Higher
+  values allow larger changes.
+- **Tune → Steps** adjusts sampling from 1 to 60 on supported presets.
+  More steps take longer. **Reset** restores the preset's step count.
+- **Stop** cancels this picture and returns your prompt. **Try again** repeats
+  the request with a fresh seed.
+- Select a thumbnail above the input to restore its available settings
+  without generating anything. **Alt+Left** and **Alt+Right** move between
+  versions. Use **Tune → Keep seed** to compare variations with the same
+  starting noise.
 
-A picture the model made through its own tool carries the preset it used in small print, too. From the launcher,
-`image: a red cube` (or `img:`) opens a new conversation here in image mode with those words.
+### Let chat write the prompt
 
-**The refine strip.** In image mode every picture made in the conversation is a thumbnail in a strip above the input,
-oldest first, its words in its tooltip. A click loads that picture's request back into the input (its words, preset,
-shape, reference and strength) and scrolls the conversation to it; nothing is made until you send. Alt+Left and
-Alt+Right, or the arrows beside the strip, step through the versions. **Keep seed** (enabled once a version is chosen)
-makes the next picture from that version's seed, so only your change of words changes the picture; without it, and
-with Try again, each picture gets a new seed. A picture the assistant made through its tool is in the strip with what
-its tool step shows: the preset, the seed, and the words as far as the step's one line holds them. Steps and guidance
-are not offered: the image program takes them from the preset (`image_runner_presets`) and has no per-request
-override.
-
-**Changing the words of a picture the assistant asks to make.** Its card shows the words it would use in a field you
-can edit, with the preset and the shape, and **Make it** and **Deny**. Unchanged, Make it allows the request as it is.
-Changed (words, preset or shape), the picture is made from yours: the engine's answer to a request can only allow or
-refuse it, not alter its arguments, so the window refuses the assistant's request (its turn ends there) and hands your
-words to the image program directly, in the same conversation, exactly as image mode does. To review picture requests in Smart and Auto,
-turn on **Review picture prompts** in the approval menu.
+Turn **Image** off and describe the picture in chat. To see the model's
+prompt first, enable **Review picture prompts** in the approvals menu.
+**Tune → Review prompts written by chat** controls the same setting.
+In Smart and Auto, the card lets you change the prompt, preset or shape
+before **Make it**, or choose **Deny**. If you change the request, WI
+declines the original tool call and renders your version directly in the
+same conversation. **Allow everything in this conversation** skips review.
 
 ## Approvals
 
@@ -363,7 +382,8 @@ $ wi engine start
   the only one the launcher and voice use. Unset, it is `agent_base_model`, else `ollama_model`. Each is used through a
   large-context copy (`qwen3.5:9b` becomes `qwen3.5:9b-32k`, from `agent_context`), created in Ollama the first time it
   is used; creating one copies metadata and downloads nothing. A listed model that is not installed is shown as such
-  and never pulled. The engine reads the list when it starts: after changing it, run `wi engine stop`.
+  and never pulled. [Models and servers](#models-and-servers) adds your own entries alongside this list.
+  After changing the managed list outside the app, run `wi engine stop` when idle.
 - **Instructions.** The built-in `wi/instructions.md`, your monitor aliases, then your own `instructions_file`
   (default `~/.config/wi/instructions.md`) as plain text, first 4,000 characters.
 - **Retention.** Conversations untouched for `engine_keep_days` (default 30) are deleted when the engine starts. See
@@ -401,12 +421,12 @@ drawn by GTK from its own widgets rather than read from the screen. With the sel
   destination. After following a link, the card omits the site.
 - A question answered without any tool (when it was about this computer, your memory or a file) cannot be told apart
   from one that needed none, so nothing marks it.
-- Image steps and guidance cannot be set per picture: the image program takes them from the preset.
+- Image guidance comes from the preset. **Tune** can adjust steps on [supported presets](IMAGES.md#presets).
 - A document is not previewed, and an attached PDF or office document is only useful when the work model's sandbox can
   read it (`work_python`).
 - While a card waits, or a picture is being made, Send is a Stop button: what you type stays in the input until then.
-- A reference changes the whole picture a little or a lot; it cannot recolour one thing or follow “make it blue”. That
-  needs an instruction model (an `"edit"` preset), which is plumbed but was not run.
+- For a targeted change such as “make the cube blue”, choose a preset with
+  `reference = "edit"`. Strength-based variations can change the whole picture.
 - A directly made picture waits in the conversation's inbox until the next turn delivers it; the window reads the inbox,
   other opencode clients would not show it before then.
 - The screenshot commands are fixed (`slurp`, then `grim -g`); there is no configuration key for another tool.

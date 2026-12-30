@@ -10,8 +10,8 @@ ran to 10,728 tokens without it); `reasoning_effort` only reaches the request fr
 created with a title makes no second model call; events are never replayed, so a reader re-reads state after a drop.
 
 Models: every name in `engine_models` is offered under the one local provider through its large-context copy (see
-wi.agent.model_name); the first is the default. The list is written into the generated configuration when the server
-starts, so an edited list needs `wi engine stop` (the next ask starts it again). A conversation's model is changed with
+wi.agent.model_name); the first is the default. The list is fixed at startup. The app can restart an idle engine
+to apply edits, or `wi engine stop` leaves it stopped until the next ask. A conversation's model is changed with
 session.switchModel (POST /api/session/ID/model): measured, the next reply comes from the new model.
 """
 import base64
@@ -107,8 +107,15 @@ def label_of(cfg, name):
 
 def configured(cfg):
     """[{"name" (as installed), "id" (its large-context copy), "label", "default"}], the default first."""
-    return [{"name": name, "id": agent.model_name(cfg, name), "label": label_of(cfg, name), "default": n == 0}
-            for n, name in enumerate(cfg["engine_models"])]
+    result = []
+    for name in cfg["engine_models"]:
+        ident = agent.model_name(cfg, name)
+        # Pin user-added models to local inference even if their tag changes after the inventory check.
+        # Preserve the IDs of existing managed conversations.
+        if name in cfg.get("user_models", ()):
+            ident = agent.known(ident) + ":local"
+        result.append({"name": name, "id": ident, "label": label_of(cfg, name), "default": not result})
+    return result
 
 
 def route(model):
@@ -117,23 +124,33 @@ def route(model):
     return model.get("provider", PROVIDER), model["id"] + (":local" if forwarded_ollama else "")
 
 
+def host_binding(model):
+    """Bind consent to the destination and tool policy shown in the connection prompt."""
+    if model.get("host"):
+        return (model["name"], model.get("port"), model.get("backend", "ollama"),
+                model.get("tools", False), model.get("label"))
+    return None
+
+
 def approved(model, confirmed_host):
-    """The caller must identify the exact host, tag and port the user chose for this conversation."""
-    expected = (model["name"], model["port"]) if model.get("host") else None
-    if expected != confirmed_host:
+    if host_binding(model) != confirmed_host:
         raise WiError("host_confirmation", "The conversation needs a matching model connection.",
                       "Open it in the assistant and confirm the host or choose an on-device model.", UNAVAILABLE)
 
 
 def models(cfg):
     """Installed models by endpoint. Never pull one or substitute another host."""
-    have = set()
-    with contextlib.suppress(OSError, AttributeError, TypeError):
+    have, blocked = set(), set()
+    with contextlib.suppress(OSError, WiError):
         if cfg["ollama_port"]:
-            _, tags = agent.call("GET", f"http://{HOST}:{cfg['ollama_port']}/api/tags", timeout=5)
-            have = {agent.known(m["name"]) for m in tags.get("models", []) if isinstance(m, dict)
-                    and isinstance(m.get("name"), str) and not (m.get("remote_host") or m.get("remote_model"))}
-    return [{**m, "available": agent.known(m["name"]) in have} for m in configured(cfg)] + hosts.models(cfg)
+            code, tags = agent.call("GET", f"http://{HOST}:{cfg['ollama_port']}/api/tags", timeout=5)
+            if code == 200:
+                have, blocked = agent.local_tags(tags)
+    local = configured(cfg)
+    for item in local:
+        base = item["name"]
+        item["available"] = agent.known(base) in have and agent.known(agent.model_name(cfg, base)).casefold() not in blocked
+    return local + hosts.models(cfg)
 
 
 def choose(cfg, name=None):
@@ -262,8 +279,11 @@ def rule(action, effect):
 
 
 def permission_profile(cfg):
+    # An edited endpoint or tool policy makes this server stale, not evidence that it gained
+    # an unexpected provider. Check the snapshot before comparing its live providers.
+    routes = json.dumps([cfg["ollama_port"], cfg.get("engine_hosts", {})], sort_keys=True).encode()
     return [PERMISSION_VERSION, cfg["browser_enabled"], cfg["tmux_enabled"],
-            cfg["tmux_index_enabled"], cfg["tmux_allow_reads"]]
+            cfg["tmux_index_enabled"], cfg["tmux_allow_reads"], hashlib.sha256(routes).hexdigest()]
 
 
 def permissions(writes, reads=None):
@@ -513,13 +533,13 @@ def listening_port(pid):
     return ports.pop() if len(ports) == 1 else None
 
 
-def start(cfg, env, folder):
+def start(cfg, env, folder, *, defer_model=False):
     ready = agent.available(env)
     if ready["state"] != "ready":
         raise WiError("engine_unavailable", ready["detail"], agent.HINT if ready["state"] == "unconfigured" else "", UNAVAILABLE)
-    # A laptop can reach its home server even if its local model is temporarily unavailable.
-    # The local default remains pinned and is checked on selection, including for launcher asks.
-    if not cfg.get("engine_hosts"):
+    # Opening a direct image, an alternative model or a private server can work without
+    # the local default installed. A chat turn always checks its actual selection.
+    if not defer_model and not cfg.get("engine_hosts") and not cfg.get("user_models"):
         agent.ensure_model(cfg, choose(cfg)["name"])
     dirs = prepare(cfg)
     write_private(dirs["base"] / "opencode.json", json.dumps(opencode_config(cfg, env), indent=2) + "\n")
@@ -558,7 +578,7 @@ def start(cfg, env, folder):
     return public(state)
 
 
-def ensure(env=None):
+def ensure(env=None, *, image_only=False):
     """Start the engine unless it runs, and return {"host", "port", "password", "pid"} for a Client."""
     env = os.environ if env is None else env
     cfg = config.load(env)
@@ -568,7 +588,7 @@ def ensure(env=None):
         if state := read_state(folder):
             if ours(state):
                 if state["permission_version"] != permission_profile(cfg):
-                    raise WiError("engine_outdated", "The engine needs new privacy rules. Run wi engine stop, then reopen the assistant.",
+                    raise WiError("engine_outdated", "Model servers or privacy rules changed. Run wi engine stop, then reopen the assistant.",
                                   "Wait for any active tasks to finish first.", UNAVAILABLE)
                 try:
                     require_local(state, cfg["ollama_port"], cfg.get("engine_hosts"))
@@ -577,9 +597,10 @@ def ensure(env=None):
                     forget(folder)
                     raise
                 return public(state)
-            end(state["pid"], state["pid_start"])       # ours by start time but not answering; a recycled pid is left alone
+            if asks.alive(state["pid"], state["pid_start"]):
+                raise WiError("engine_unverified", "Cannot verify the running engine. Try again when it responds.", "", UNAVAILABLE)
         forget(folder)
-        return start(cfg, env, folder)
+        return start(cfg, env, folder, defer_model=image_only)
 
 
 def stop(env=None):
@@ -596,6 +617,86 @@ def stop(env=None):
             end(state["pid"], state["pid_start"])
         forget(folder)
         return running
+
+
+@contextlib.contextmanager
+def _model_lock(cfg, *, refresh=False):
+    """Exclude a model refresh during dispatch and direct image turns, across WI processes.
+
+    Shared access keeps simultaneous conversations independent. The private engine runtime
+    directory exists for the lifetime of the server, including when XDG_RUNTIME_DIR differs.
+    """
+    try:
+        fd = os.open(layout(cfg)["run"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise down("The private runtime directory is unavailable.") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB if refresh else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _idle(state, folder, env):
+    """Require positive evidence of idleness. A missing or malformed API response is not an empty list."""
+    from wi import bar_processes, direct_activity
+    for path, kind in (("/api/session/active", dict), ("/api/permission/request", list)):
+        code, reply = call(state, "GET", path)
+        if code != 200 or not isinstance(reply, dict) or reply.get("error") or not isinstance(reply.get("data"), kind):
+            raise WiError("engine_unverified", "Could not check for active chats. The engine is still running.", "", UNAVAILABLE)
+        if reply["data"]:
+            return False
+    if direct_activity.sessions(env):
+        return False
+    for path in folder.iterdir():
+        if work.RUN.fullmatch(path.name):
+            record = bar_processes._record(path)
+            if not isinstance(record, dict) or not asks.pid_of(record.get("pid")) or type(record.get("pid_start")) is not int:
+                return False
+            if asks.alive(record["pid"], record["pid_start"]):
+                return False
+    return True
+
+
+def apply_model_changes(env=None):
+    """Apply saved model settings to an idle engine. A stopped engine stays stopped.
+
+    Call from a worker. Return True after a restart, False if no restart was needed.
+    A busy engine keeps its current jobs and can be refreshed again when idle.
+    """
+    env = os.environ if env is None else env
+    cfg = config.load(env)
+    folder = asks.folder(env) or layout(cfg)["run"]
+    if not folder.is_dir():
+        return False
+    busy = WiError("engine_busy", "Models saved. Finish active chats and tasks, then apply the changes again.", "", UNAVAILABLE)
+    try:
+        with locked(folder):
+            state = read_state(folder)
+            if not state and not (folder / "engine.json").exists():
+                return False
+            if state and not asks.alive(state["pid"], state["pid_start"]):
+                return False
+            if not state or not ours(state):
+                raise WiError("engine_unverified", "Could not verify the running engine. Try again when it responds.", "", UNAVAILABLE)
+            cfg = config.load(env)
+            config.refuse_if_paused(cfg)
+            if state["permission_version"] == permission_profile(cfg):
+                require_local(state, cfg["ollama_port"], cfg.get("engine_hosts"))
+                expected = {route(m) for m in configured(cfg) + hosts.configured(cfg)}
+                if Client(public(state), cfg).served() == expected:
+                    return False
+            with _model_lock(cfg, refresh=True):
+                if not _idle(state, folder, env):
+                    raise busy
+                end(state["pid"], state["pid_start"])
+                forget(folder)
+                start(cfg, env, folder, defer_model=True)
+                return True
+    except BlockingIOError:
+        raise busy from None
+    except OSError:
+        raise WiError("engine_unverified", "Could not verify the engine's private files.", "", UNAVAILABLE) from None
 
 
 def status(env=None):
@@ -685,10 +786,10 @@ def saved_picture(text, cfg):
     return ""
 
 
-def connect(env=None):
+def connect(env=None, *, image_only=False):
     """ensure() and a Client for it."""
     env = os.environ if env is None else env
-    return Client(ensure(env), config.load(env), env)
+    return Client(ensure(env, image_only=image_only), config.load(env), env)
 
 
 def watch(ident, env=None, limit=WATCH_LIMIT, grace=WATCH_GRACE, step=WATCH_STEP):
@@ -854,7 +955,8 @@ class Client:
         self.previews, self.tools, self.stream, self.closed = {}, {}, None, threading.Event()
 
     def call(self, method, path, body=None, query=None, timeout=TIMEOUT, expect=(200, 204)):
-        code, reply = call(self.svc, method, path, body, query, timeout)
+        with _model_lock(self.cfg) if method == "POST" and self.svc.get("pid") else contextlib.nullcontext():
+            code, reply = call(self.svc, method, path, body, query, timeout)
         if code == 404:
             raise WiError("not_found", "That conversation no longer exists.", "", USAGE)
         if code not in expect:
@@ -872,7 +974,7 @@ class Client:
     def _routing(self):
         """OpenCode chooses the provider from the session, not the prompt. Serialize changes and dispatch
         across WI clients using the private engine directory, including when the CLI and app run together."""
-        if not self.cfg.get("engine_hosts"):
+        if not self.cfg.get("engine_hosts") and len(self.cfg.get("engine_models", ())) <= 1:
             yield
             return
         fd = os.open(self.cfg["engine_home"], os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -895,6 +997,8 @@ class Client:
 
     def _verify_host(self, chosen, confirmed_host):
         approved(chosen, confirmed_host)
+        if self.env is not None and chosen["name"] in self.cfg.get("user_models", ()) and chosen not in configured(config.load(self.env)):
+            raise WiError("engine_stale", "This on-device model changed. Choose a model again.", "", UNAVAILABLE)
         if chosen.get("host"):
             # The app can outlive a configuration switch. Never reuse an old connection for a changed endpoint.
             if self.env is not None and chosen not in hosts.configured(config.load(self.env)):
@@ -903,14 +1007,14 @@ class Client:
             if not hosts.reachable(chosen):
                 raise WiError("host_offline", f"{chosen['label']} is unavailable.", "Check the private connection or choose a local model.", UNAVAILABLE)
 
-    def use(self, name=None, confirmed_host=None):
+    def use(self, name=None, confirmed_host=None, *, image_only=False):
         """Only the on-device Ollama may create a context copy. A host receives inference requests only."""
         self._refuse_if_paused()
         chosen = choose(self.cfg, name)
         self._verify_host(chosen, confirmed_host)
         if route(chosen) not in self.served():
             raise WiError("engine_stale", f"The engine was started before {chosen['label']} was one of its models.", "Run: wi engine stop", UNAVAILABLE)
-        if not chosen.get("host"):
+        if not image_only and not chosen.get("host"):
             agent.ensure_model(self.cfg, chosen["name"])
         return chosen
 
@@ -990,14 +1094,18 @@ class Client:
         pinned = raw.get("model") if isinstance(raw.get("model"), dict) else {}
         return {**self.session(raw, self.running()), "provider": pinned.get("providerID"), "model_id": pinned.get("id"), "agent": raw.get("agent")}
 
-    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, confirmed_host=None):
+    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, confirmed_host=None, image_only=False):
         """A new conversation titled from `text` (nothing is sent yet) on `model`, a configured name (default: the
         first). Returns it as sessions() lists it.
 
-        It is read back and deleted again unless its endpoint, model and tool policy match."""
+        It is read back and deleted again unless its endpoint, model and tool policy match.
+        A direct image can create a local session without an installed chat model. Sending
+        to the model later still requires all the usual checks."""
         if agent not in AGENTS or kind not in KINDS:
             raise bad("Unknown agent or kind.")
-        chosen = self.use(model, confirmed_host)
+        if image_only and (agent != "assistant" or kind != "chat"):
+            raise bad("A direct picture needs a chat.")
+        chosen = self.use(model, confirmed_host, image_only=image_only)
         if chosen.get("host") and (agent != "assistant" or kind != "chat"):
             raise bad("Unattended errands stay on this device.")
         provider, model_id = route(chosen)
@@ -1020,7 +1128,7 @@ class Client:
             with contextlib.suppress(WiError):
                 self.call("DELETE", f"/api/session/{ident}")
             raise WiError("engine_not_local", "The conversation was discarded: its model or tools did not match.", "Nothing was sent.", UNAVAILABLE)
-        if agent != "chat-only":
+        if agent != "chat-only" and not image_only:
             self.wait_for_tools(directory)
         return {k: made[k] for k in ("id", "title", "updated", "preview", "running", "directory", "kind", "model", "model_label")}
 
@@ -1035,30 +1143,32 @@ class Client:
                 return need <= settled or None
         return bool(wait_for(connected, MCP_WAIT, step=0.1))
 
-    def _destination(self, ident, confirmed_host):
+    def _destination(self, ident, confirmed_host, expected_model=None):
         """Read back the actual session. Never guess a provider from a model tag or retry on another machine."""
         current = self.get(ident)
         selected = (current["provider"], current["model_id"])
         found = next((m for m in configured(self.cfg) + hosts.configured(self.cfg) if route(m) == selected), None)
         if not found or (found.get("host") and current["kind"] == "errand"):
             raise WiError("engine_stale", "This conversation's model is no longer configured.", "Select a model in the assistant.", UNAVAILABLE)
+        if expected_model and found["name"] != expected_model:
+            raise WiError("model_changed", "The chat model changed while drawing. The picture was saved without a check.", "", UNAVAILABLE)
         expected = "errand" if current["kind"] == "errand" else "assistant" if found.get("tools", True) else "chat-only"
         if current["agent"] != expected:
             raise WiError("engine_stale", "The conversation's tools differ from the configured model.", "Select a model again.", UNAVAILABLE)
         self._verify_host(found, confirmed_host)
         return found
 
-    def _prepare_turn(self, ident, confirmed_host):
+    def _prepare_turn(self, ident, confirmed_host, expected_model=None):
         self._refuse_if_paused()
-        found = self._destination(ident, confirmed_host)
+        found = self._destination(ident, confirmed_host, expected_model)
         if not found.get("host"):
             agent.ensure_model(self.cfg, found["name"])
 
-    def _prompt(self, ident, body, confirmed_host):
+    def _prompt(self, ident, body, confirmed_host, expected_model=None):
         with self._routing():
             self._refuse_if_paused()
-            if self.cfg.get("engine_hosts"):
-                self._destination(ident, confirmed_host)    # attachments and setup may have taken a while
+            if self.cfg.get("engine_hosts") or expected_model:
+                self._destination(ident, confirmed_host, expected_model)    # attachments and setup may have taken a while
             reply = self.call("POST", f"/api/session/{session_id(ident)}/prompt", body, timeout=60)
         self.announce(ident)
         return str(data_of(reply, dict).get("id") or "")
@@ -1106,7 +1216,8 @@ class Client:
 
     # -- pictures made directly
 
-    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None, seed=None, cancel=None, *, confirmed_host=None):
+    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None,
+                   seed=None, cancel=None, *, confirmed_host=None, steps=None, check_model=None):
         """Make a picture from the user's exact words, without the model, and keep it in the conversation: the request and
         the picture become a message of the user's (waiting in the conversation's inbox until its next turn, which
         delivers it first), so it is in the history and the model sees it later. Then, unless `check` is False (default:
@@ -1120,25 +1231,29 @@ class Client:
         session_id(ident)
         if self.cfg.get("engine_hosts") or confirmed_host:
             self._destination(ident, confirmed_host)
-        with direct_activity.track(ident, self.env):
-            made = image.generate(prompt, preset, size, seed, env=self.env, progress=progress, ref=ref, strength=strength, cancel=cancel)
+        guard = _model_lock(self.cfg) if self.svc.get("pid") else contextlib.nullcontext()
+        with guard, direct_activity.track(ident, self.env):
+            if self.env is not None and self.svc.get("pid") and identity(self.env) != (self.svc["pid"], self.svc["port"]):
+                raise down("The engine changed. Reopen the chat and try again.")
+            options = {"steps": steps} if steps is not None else {}
+            made = image.generate(prompt, preset, size, seed, env=self.env, progress=progress, ref=ref, strength=strength, cancel=cancel, **options)
             self.record(ident, made, ref)
             out = {"session": ident, **made, "check": None}
             if self.cfg["image_check"] if check is None else check:
                 progress("Checking the picture…")
                 try:
-                    out["check"] = self.check(ident, prompt, confirmed_host=confirmed_host)
+                    out["check"] = self.check(ident, prompt, confirmed_host=confirmed_host, expected_model=check_model)
                 except WiError as e:
-                    if e.code != "paused":
-                        raise
-                    out["check"] = {"verdict": "unchecked", "reason": e.message}  # the picture itself was made and kept
+                    # The picture is already in history. A failed optional check must
+                    # never put the prompt back into the composer as a failed draw.
+                    out["check"] = {"verdict": "unchecked", "reason": e.message}
             return out
 
     def record(self, ident, made, ref=None):
         """Queue the made picture as the user's message without starting the model. What wi needs to draw it again
         (preset, seed, the saved path, the reference) rides in the message's metadata, which the model never sees."""
         raw, kind, _ = picture(made["path"], IMAGE_BYTES)
-        about = {k: made[k] for k in ("prompt", "preset", "size", "seed", "seconds", "path", "strength", "unused_words") if k in made}
+        about = {k: made[k] for k in ("prompt", "preset", "size", "seed", "steps", "seconds", "path", "strength", "unused_words") if k in made}
         if ref is not None:
             about["reference"] = os.path.realpath(ref)
         body = {"text": f"Picture made directly ({made['preset']}, seed {made['seed']}, saved as {made['path']}): {made['prompt']}"[:TEXT_LIMIT],
@@ -1146,11 +1261,11 @@ class Client:
                 "resume": False, "metadata": {"wi": {"kind": "image", **about}}}
         self.call("POST", f"/api/session/{session_id(ident)}/prompt", body, timeout=60)
 
-    def check(self, ident, prompt, wait=CHECK_WAIT, *, confirmed_host=None):
+    def check(self, ident, prompt, wait=CHECK_WAIT, *, confirmed_host=None, expected_model=None):
         """One real turn: the queued picture is delivered with the question. {"verdict", "reason"}; never retried, and a
         model that asks to use a tool instead, fails or takes too long leaves the picture unchecked."""
-        self._prepare_turn(ident, confirmed_host)
-        asked = self._prompt(ident, {"text": CHECK.format(prompt=prompt)[:TEXT_LIMIT], "metadata": {"wi": {"kind": "check"}}}, confirmed_host)
+        self._prepare_turn(ident, confirmed_host, expected_model)
+        asked = self._prompt(ident, {"text": CHECK.format(prompt=prompt)[:TEXT_LIMIT], "metadata": {"wi": {"kind": "check"}}}, confirmed_host, expected_model)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             time.sleep(0.3)
@@ -1393,12 +1508,14 @@ class Client:
     def direct(self, mark):
         """What a directly made picture's message says about itself, for display: nothing in it is trusted. `path` is
         the saved original only while it is a file in the image folder; `reference` only while it is still a file."""
+        from wi.image import STEPS
         text = lambda key, limit: clean(mark[key], True)[:limit] if isinstance(mark.get(key), str) else ""
         number = lambda key: mark[key] if isinstance(mark.get(key), (int, float)) and not isinstance(mark.get(key), bool) else None
         folder = os.path.realpath(os.path.expanduser(self.cfg["image_dir"]))
         path, ref = (os.path.realpath(mark[k]) if isinstance(mark.get(k), str) and os.path.isabs(mark[k]) else "" for k in ("path", "reference"))
         return {"preset": text("preset", 32), "size": text("size", 16), "seed": number("seed"), "seconds": number("seconds"),
                 "strength": number("strength"), "unused_words": number("unused_words"),
+                **({"steps": mark["steps"]} if type(mark.get("steps")) is int and STEPS[0] <= mark["steps"] <= STEPS[1] else {}),
                 "path": path if path.startswith(folder + "/") and os.path.isfile(path) else "",
                 "reference": ref if ref and os.path.isfile(ref) else "", "had_reference": bool(mark.get("reference"))}
 

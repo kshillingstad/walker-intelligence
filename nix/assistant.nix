@@ -36,6 +36,7 @@ in
         ../panel/assistant_selftest.py
         ../panel/pictures.py
         ../panel/privacy_controls.py
+        ../panel/model_settings.py
       ];
     };
     dontConfigure = true;

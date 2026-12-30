@@ -179,6 +179,7 @@ option is null and the config key keeps its default.
 | `terminal.ollama.port` | port | unset | `ollama_port` | Port of the local Ollama. Required for chat and local work. |
 | `terminal.ollama.model` | string | `""` | `ollama_model` | An installed Ollama model: the assistant's default unless `terminal.agent.baseModel` or `terminal.assistant.models` say otherwise. |
 | `terminal.ollama.auto` | boolean | `false` | `ollama_auto` | Let `wi query` use the local model to interpret questions without `--think`. |
+| `terminal.modelCache` | submodule | unset | `model_cache` | Optional [Ollama registry and Hugging Face cache](MODELS.md#optional-model-cache) for explicit `wi models pull` requests. |
 
 ### The engine: `terminal.assistant`
 
@@ -196,11 +197,24 @@ option is null and the config key keeps its default.
 
 ### Private model hosts
 
-Keep an on-device Ollama model configured as the default. To offer another
-machine in the chat picker, set up a trusted loopback forward to its model
-service. Bind the client listener to `127.0.0.1`. For example, a private
-SSH forward can listen on port 11436 and reach port 11434 on the server.
-WI does not manage the tunnel or need an SSH key.
+Keep an on-device Ollama model configured as the default. To use a home
+server from a laptop, first establish a trusted tunnel. Bind its listener
+to `127.0.0.1` on the laptop and forward it to the inference service on
+the server. WI relies on the tunnel to authenticate the server. Keep the
+model service private and use a restricted inference endpoint when possible.
+
+In the chat model picker, open **Models and servers**. Choose **Add server**,
+give it a recognizable name, select the backend and enter the laptop's
+listening port (for example, `11436`). **List installed** queries only the
+model inventory. You can also enter an exact tag while offline. Enable tools
+individually for models that should use them. Save, then select the model
+in a chat and confirm the connection. An unavailable server stays offline
+until its tunnel and model are available.
+
+The editor saves additions in `$XDG_CONFIG_HOME/wi/models.json` (normally
+`~/.config/wi/models.json`). Removing an entry leaves the weights installed.
+Nix-managed entries remain read-only in the editor. To manage the same
+server through Home Manager instead, use this configuration.
 
 ```nix
 programs.workstation-intelligence.terminal.assistant.hosts.home = {
@@ -219,7 +233,7 @@ Only models in `toolModels` (`tool_models` in JSON) get the usual chat
 tools. All others are chat-only. Use up to eight hosts, each with a
 distinct loopback port from 1024 to 65535 separate from local Ollama.
 Choose a host ID of up to 24 lowercase letters, digits and hyphens,
-starting with a letter. The ID `local` is reserved.
+starting with a letter. The IDs `local` and `unavailable` are reserved.
 
 The default backend is `"ollama"`. The picker checks `GET /api/tags` for availability. After you connect
 a conversation, OpenCode sends inference requests through `/v1` using

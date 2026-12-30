@@ -523,6 +523,31 @@ class Backend(RunnerCase):
 
 
 class Runner(RunnerCase):
+    def test_steps_are_per_picture_and_saved_for_replay(self):
+        self.write(image_runner_presets={"fast": ["-m", self.models[0], "--steps=4", "--offload-to-cpu"]})
+        self.assertEqual(image.sampling_steps(config.load(self.env), "fast"), 4)
+        for steps in (1, 60):
+            made = image.generate("--steps=999", env=self.env, steps=steps)
+            self.assertEqual(self.calls()[-1]["argv"][:7], ["-m", self.models[0], "--offload-to-cpu", "--steps", str(steps), "-p", "--steps=999"])
+            recipe = json.loads(Path(made["path"]).with_suffix(".json").read_text())
+            self.assertEqual((made["steps"], recipe["steps"]), (steps, steps))
+        regular = image.generate("a fox", env=self.env)
+        self.assertNotIn("steps", regular)
+        self.assertEqual(self.calls()[-1]["argv"][2:5], ["--steps=4", "--offload-to-cpu", "-p"])
+
+    def test_invalid_or_unsupported_step_counts_do_not_start_a_run(self):
+        for value in (True, False, "4", "5 --model other", 2.5, 0, 61, -1, []):
+            with self.subTest(steps=value):
+                self.assertEqual(self.fails(steps=value).code, "invalid_argument")
+        for flags in ([], ["--steps"], ["--steps", "auto"], ["--steps="], ["--steps", "4", "--steps=-1"], ["--steps", "99"]):
+            self.write(image_runner_presets={"fast": ["-m", self.models[0], *flags]})
+            self.assertIsNone(image.sampling_steps(config.load(self.env), "fast"))
+            self.assertEqual(self.fails(steps=10).code, "invalid_argument")
+        self.write(image_backend="comfyui")
+        self.assertIsNone(image.sampling_steps(config.load(self.env), "fast"))
+        self.assertEqual(self.fails(steps=10).code, "invalid_argument")
+        self.assertEqual((self.calls(), self.ollama.calls), ([], []))
+
     def test_argv_is_preset_then_request_with_the_prompt_whole(self):
         for prompt in HOSTILE_ARGS:
             image.generate(prompt, "fast", "wide", seed=42, env=self.env)
@@ -645,6 +670,23 @@ class Reference(RunnerCase):
 
     def argv(self):
         return self.calls()[-1]["argv"]
+
+    def test_steps_follow_reference_overrides_and_keep_other_args_in_order(self):
+        self.write(image_runner_options={"fast": {"reference_args": ["--steps=8", "--sampling-method", "euler"]},
+                                         "quality": {"reference": False}})
+        cfg = config.load(self.env)
+        self.assertEqual(image.sampling_steps(cfg, "fast"), 4)
+        self.assertEqual(image.sampling_steps(cfg, "fast", reference=True), 8)
+        self.assertIsNone(image.sampling_steps(cfg, "quality", reference=True))
+        image.generate("a fox", ref=self.ref, env=self.env, steps=11)
+        self.assertEqual(self.argv()[:8], ["-m", self.models[0], "--offload-to-cpu", "--sampling-method", "euler", "--steps", "11", "-i"])
+        self.assertEqual(self.argv()[9:11], ["--strength", "0.75"])
+        self.assertEqual(image.sampling_steps(cfg, "fast", reference=True), 8)
+        self.write(image_runner_options={"quality": {"reference": "edit", "reference_args": ["--steps", "16"]}})
+        self.assertEqual(image.sampling_steps(config.load(self.env), "quality", reference=True), 16)
+        image.generate("make it blue", "quality", ref=self.ref, env=self.env, steps=12)
+        self.assertEqual(self.argv()[:7], self.quality[:-2] + ["--steps", "12", "-r"])
+        self.assertNotIn("--strength", self.argv())
 
     def test_the_program_gets_a_private_copy_and_the_proven_flags(self):
         out = image.generate("a cube with a hat", "quality", seed=3, env=self.env, ref=str(self.ref))
@@ -787,8 +829,10 @@ class RunnerFailures(RunnerCase):
         self.plan({"rc": 1, "err": SD_OOM, "out": SD_OUT[:200]}, {"out": SD_OUT})
         steps = []
         with mock.patch.object(image, "sleep") as nap:
-            out = image.generate("x", seed=5, env=self.env, progress=steps.append)
+            out = image.generate("x", seed=5, env=self.env, progress=steps.append, steps=7)
         self.assertTrue(out["retried"] and os.path.isfile(out["path"]))
+        self.assertEqual(out["steps"], 7)
+        self.assertEqual(self.calls()[0]["argv"][3:5], ["--steps", "7"])
         self.assertEqual((self.unloads(), len(self.calls())), ([{"model": "qwen:8b", "keep_alive": 0}], 2))
         self.assertEqual(self.calls()[0]["argv"], self.calls()[1]["argv"])
         self.assertIn("Out of memory, freeing the GPU and retrying", steps)

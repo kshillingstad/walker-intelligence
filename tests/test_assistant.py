@@ -1355,6 +1355,33 @@ class Documents(unittest.TestCase):
 class Pictures(unittest.TestCase):
     """A picture the assistant asks to make shows its words to change; the pictures of a conversation line up in a strip."""
 
+    def test_image_options_survive_other_preferences_and_never_save_a_host_grant(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(m, "COMFY"), mock.patch.dict(m.PLACES):
+            env = {"HOME": home}
+            cfg = Path(home) / ".config/wi/config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text(json.dumps({"image_runner": "/test/sd-cli", "image_runner_presets": {"fast": ["--steps", "4"]},
+                                       "image_runner_options": {"fast": {"reference_args": ["--steps", "8"]}}}))
+            device = m.Engine(env)
+            self.assertEqual((device.presets()["steps"], device.presets()["reference_steps"]), ({"fast": 4}, {"fast": 8}))
+            self.assertTrue(device.image_settings()["image_check"])
+            self.assertTrue(device.set_image_settings({"image_check": False}))
+            self.assertTrue(device.set_image_settings({"image_shape": "wide", "image_preset": "fast"}))
+            self.assertTrue(device.set_approval("smart"))
+            self.assertTrue(device.set_review(True))
+            self.assertEqual(m.Engine(env).image_settings(), {"image_check": False, "image_shape": "wide", "image_preset": "fast"})
+            m.approval_file(env).write_text('{"image_shape":"bad","image_check":"true","image_preset":"../../bad","host_grants":["example"]}')
+            self.assertEqual(m.kept_settings(env), {})
+            self.assertTrue(device.set_approval("ask"))
+            self.assertEqual(json.loads(m.approval_file(env).read_text()), {"approval": "ask"})
+
+    def test_steps_follow_direct_retry_and_replay_only_in_range(self):
+        for steps in (12, 1, 60, 0, True, 61, "8", None):
+            messages = [self.direct("one", "a clear lake", steps=steps)]
+            expected = steps if type(steps) is int and 1 <= steps <= 60 else None
+            self.assertEqual(m.versions(messages)[0].get("steps"), expected)
+            self.assertEqual(m.view_items(messages)[-1]["request"].get("steps"), expected)
+
     def test_review_and_replay_follow_the_configured_edit_preset(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.object(m, "COMFY"), mock.patch.dict(m.PLACES):
             cfg = Path(home) / "config.json"

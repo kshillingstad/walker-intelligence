@@ -119,6 +119,11 @@
         assistant.enable = true;
         terminal.enable = true;
         terminal.assistant.approval = "auto";
+        terminal.modelCache = {
+          registry = "192.168.1.20:9188";
+          hfHost = "model-server";
+          hfRoot = "/srv/models/huggingface/hub";
+        };
         terminal.image.presetOptions.fast.label = "Fast draft";
         terminal.enabledQueries = ["docker.*" "!docker.memory"];
       };
@@ -198,6 +203,8 @@
           test -s "$WI_ASSISTANT_SHOT"
           GI_TYPELIB_PATH=${assistant.testEnv.typelibs} PYTHONPATH=${assistant}/lib/workstation-intelligence \
             ${assistant.testEnv.python.interpreter} -BP -m unittest discover -s ${./tests} -p test_privacy_controls.py
+          GI_TYPELIB_PATH=${assistant.testEnv.typelibs} PYTHONPATH=${assistant}/lib/workstation-intelligence \
+            ${assistant.testEnv.python.interpreter} -BP -m unittest discover -s ${./tests} -p test_model_settings.py
           GI_TYPELIB_PATH=${assistant.testEnv.typelibs} PYTHONPATH=${self.packages.${system}.wi-ask}/lib/workstation-intelligence \
             ${assistant.testEnv.python.interpreter} -BP -m unittest discover -s ${./tests} -p test_wi_ask_panel.py
           touch "$out"
@@ -244,6 +251,11 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? assistant_approval);
       assert builtins.length chatting.home.packages == 2;
       assert chatConfig.assistant_approval == "auto";
+      assert chatConfig.model_cache == {
+        registry = "192.168.1.20:9188";
+        hf_host = "model-server";
+        hf_root = "/srv/models/huggingface/hub";
+      };
       assert chatConfig.image_runner_options.fast == {label = "Fast draft";};
       assert chatConfig.enabled == ["docker.*" "!docker.memory"];
       assert theme chatting == null;

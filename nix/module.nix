@@ -128,6 +128,13 @@
       ollama_model = term.ollama.model;
       ollama_auto = term.ollama.auto;
     }
+    // lib.optionalAttrs (term.modelCache != null) {
+      model_cache = {
+        inherit (term.modelCache) registry;
+        hf_host = term.modelCache.hfHost;
+        hf_root = term.modelCache.hfRoot;
+      };
+    }
     // lib.optionalAttrs (term.image.startCommand != []) {comfyui_start = term.image.startCommand;}
     // lib.optionalAttrs (term.image.stopCommand != []) {comfyui_stop = term.image.stopCommand;}
     // lib.optionalAttrs (term.image.url != null) {comfyui_url = term.image.url;}
@@ -357,6 +364,29 @@ in {
     };
     terminal = {
       enable = lib.mkEnableOption "the headless wi command. Independent of the Walker menus";
+      modelCache = lib.mkOption {
+        default = null;
+        description = "Optional sources for explicit wi models pulls. No background downloads.";
+        type = lib.types.nullOr (lib.types.submodule {
+          options = {
+            registry = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Trusted private Ollama registry IPv4 address and port.";
+            };
+            hfHost = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Verified SSH host alias for the Hugging Face cache. Leave empty for a local cache.";
+            };
+            hfRoot = lib.mkOption {
+              type = lib.types.str;
+              default = "";
+              description = "Absolute Hugging Face hub cache directory on the cache machine.";
+            };
+          };
+        });
+      };
       package = lib.mkOption {
         type = lib.types.package;
         default = pkgs.callPackage ./wi.nix {};
@@ -966,8 +996,8 @@ in {
           message = "WI supports up to eight hosts with distinct forwarded ports, separate from the local Ollama port.";
         }
         {
-          assertion = lib.all (id: id != "local" && builtins.match "[a-z][a-z0-9-]{0,23}" id != null) (builtins.attrNames term.assistant.hosts);
-          message = "WI host IDs must start with a lowercase letter, use lowercase letters, digits and dashes (up to 24 characters), and cannot be local.";
+          assertion = lib.all (id: !(lib.elem id ["local" "unavailable"]) && builtins.match "[a-z][a-z0-9-]{0,23}" id != null) (builtins.attrNames term.assistant.hosts);
+          message = "WI host IDs must start with a lowercase letter and use lowercase letters, digits and dashes (up to 24 characters). The names local and unavailable are reserved.";
         }
         {
           assertion = lib.all validHostModels (builtins.attrValues term.assistant.hosts);

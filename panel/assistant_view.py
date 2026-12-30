@@ -19,7 +19,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 from panel import assistant_model as model
 from panel import pictures, theme
@@ -552,8 +552,32 @@ class Again:
                            "Copy the full reply as Markdown, including code blocks")
         self.root.append(self.copy)
         self.code = None
+        self.export = button("Save .scad…", self.save_scad, "quiet", "Save OpenSCAD source to a new file without running it")
+        self.root.append(self.export)
         self.root.append(self.menu)
         self.update(item)
+
+    def save_scad(self):
+        source = self.scad
+        if not source:
+            return
+        files = Gtk.FileFilter(name="OpenSCAD source")
+        files.add_suffix("scad")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(files)
+        dialog = Gtk.FileDialog(title="Save OpenSCAD source", initial_name="part.scad", filters=filters,
+                                default_filter=files, modal=True)
+
+        def chosen(dialog, result):
+            try:
+                path = dialog.save_finish(result).get_path()
+            except GLib.Error as error:
+                if not any(error.matches(Gtk.dialog_error_quark(), code) for code in (Gtk.DialogError.CANCELLED, Gtk.DialogError.DISMISSED)):
+                    self.win.say("Could not choose a file.")
+                return
+            self.win.work(lambda: model.save_scad(path, source),
+                          lambda _, error: self.win.say(error.message if error else "OpenSCAD source saved"))
+        dialog.save(self.win.win, None, chosen)
 
     def snippets(self, markdown):
         if self.code:
@@ -583,6 +607,8 @@ class Again:
         if not hasattr(self, "item") or self.item["markdown"] != item["markdown"]:
             self.copy.set_visible(bool(item["markdown"]))
             self.snippets(item["markdown"])
+            self.scad = model.scad_source(item["markdown"])
+            self.export.set_visible(bool(self.scad))
         self.item = item
         self.menu.set_visible(bool(item["choices"] or item.get("stronger")))
         while child := self.choices.get_first_child():
@@ -643,6 +669,7 @@ class Window:
     def __init__(self, app, backend, clock=time.time, debug=False):
         self.app, self.backend, self.clock, self.debug = app, backend, clock, debug
         self.client, self.state, self.connecting, self.waiters, self.wanted = None, "checking", False, [], False
+        self.image_start = False
         self.sessions, self.found, self.shown, self.query, self.running = [], [], [], "", set()
         self.current, self.convo, self.perms, self.drawn = None, model.Conversation(), model.Permissions(), []
         self.loads = self.searches = 0
@@ -652,9 +679,15 @@ class Window:
         self.sent_at, self.first_text, self.copied, self.closed = None, None, "", False
         self.models, self.choice, self.switching, self.picks = [], None, False, {}       # the choice lasts as long as this window
         self.host_dialog, self.host_grants, self.draft_host = None, {}, None
+        self.model_dialog, self.applying_models, self.model_load = None, False, 0
+        self.library_files, self.library_watches, self.library_timeout = [], {}, 0
+        self.preset_load = 0
         self.opened, self.kept = set(), 0                         # tool steps the user opened; where they scrolled to
         # Image mode, its preset and shape last as long as the window; so do "allow everything" and "allow always".
         self.image_mode, self.presets, self.preset, self.shape = False, {"names": [], "default": "", "strength": {}}, None, "auto"
+        self.local_check, self.check_host, self.updating_options = False, None, False
+        self.step_key, self.default_steps = None, None
+        self.explicit_preset, self.missing_preset, self.pending_image = False, None, None
         self.jobs, self.shots = [], []                            # sends in flight, each its conversation's; temporary image references
         self.approval, self.all_in, self.always, self.review = "ask", None, set(), False
         self.tmux_links = model.TmuxLinks()
@@ -778,6 +811,9 @@ class Window:
         self.reviewing.connect("toggled", lambda b: self.set_review(b.get_active()))
         choices.append(Gtk.Separator())
         choices.append(self.reviewing)
+        self.model_settings = button("Models and servers…", self.show_model_settings, "flat")
+        self.model_settings.get_child().set_xalign(0)
+        choices.append(self.model_settings)
         self.capable = button("What can it do?  (F1)", lambda: (self.approve.popdown(), self.key_capabilities()), "flat")
         self.capable.get_child().set_xalign(0)
         choices.append(self.capable)
@@ -895,19 +931,21 @@ class Window:
         self.chiprow = Gtk.Box(spacing=6)
         self.chipbox = Gtk.ScrolledWindow(child=self.chiprow, visible=False, vscrollbar_policy=Gtk.PolicyType.NEVER)
         box.append(self.chipbox)
-        # The image model takes the chat model's place in the toolbar. Keep its controls above the prompt.
+        # The renderer stays beside Image. Only the optional check uses the chat model.
         self.imagerow, self.refrow = Gtk.Box(spacing=8, visible=False), Gtk.Box(spacing=8, visible=False, hexpand=True)
-        self.preset_menu, self.shape_menu = Gtk.DropDown(tooltip_text="Choose an image model", visible=False), Gtk.DropDown.new_from_strings(model.shape_names())
+        self.preset_menu = Gtk.DropDown(tooltip_text="Image model on this device", visible=False)
+        self.shape_menu = Gtk.DropDown.new_from_strings(["Auto shape", "Square", "Wide", "Tall"])
         self.preset_menu.add_css_class("image-picker")
-        self.shape_menu.set_tooltip_text("The picture's shape; auto follows the reference, else square")
-        self.preset_menu.connect("notify::selected", lambda *_: self.chose_preset())
-        self.shape_menu.connect("notify::selected", lambda d, _: setattr(self, "shape", model.shape_names()[d.get_selected()]) if d.get_selected() < 4 else None)
-        self.strength = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.3, 0.95, 0.05)
-        self.strength.set_size_request(200, -1)
+        self.shape_menu.set_tooltip_text("Auto uses the reference shape or makes a square")
+        self.preset_menu.connect("notify::selected", self.chose_preset)
+        self.shape_menu.connect("notify::selected", self.chose_shape)
+        self.strength = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.05, 1, 0.05)
+        self.strength.set_size_request(155, -1)
+        self.strength.set_digits(2)
         self.strength.set_draw_value(True)
         self.strength.set_value_pos(Gtk.PositionType.RIGHT)
         self.strength.set_tooltip_text("How far the new picture may move from the reference")
-        hint = Gtk.Label(label="Describe the whole new picture, not the change.", xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        hint = Gtk.Label(label="Higher values allow bigger changes.", xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         hint.set_tooltip_text(hint.get_label())
         change = Gtk.Label(label="Change")
         for w in (change, hint):
@@ -916,8 +954,14 @@ class Window:
             self.refrow.append(w)
         self.keep = Gtk.ToggleButton(label="Keep seed", sensitive=False,
                                      tooltip_text="Make the next picture from the same seed as the one chosen in the strip, so only your words change it")
-        for w in (self.shape_menu, self.keep, self.refrow):
-            w.add_css_class("quiet")
+        self.check_result = Gtk.CheckButton(label="Check result", tooltip_text="Ask the selected chat model to compare the finished picture with your prompt")
+        self.check_result.connect("toggled", self.toggle_check)
+        self.tune = self.build_tuning()
+        self.check_picker = Gtk.MenuButton(tooltip_text="Choose the model for checks and this chat")
+        self.check_picker.add_css_class("quiet")
+        self.check_picker.connect("notify::active", lambda b, _: b.get_active() and self.load_models())
+        for w in (self.shape_menu, self.tune, self.check_result, self.check_picker):
+            w.set_valign(Gtk.Align.CENTER)
             self.imagerow.append(w)
         # The refine strip: every picture made in this conversation, oldest first. A click loads its request back.
         self.strip, self.stripbox = Gtk.Box(spacing=6, visible=False), Gtk.Box(spacing=4)
@@ -928,6 +972,9 @@ class Window:
         self.strip.append(self.newer)
         box.append(self.strip)
         box.append(self.imagerow)
+        box.append(self.refrow)
+        self.image_notice = text_label("", "muted", visible=False)
+        box.append(self.image_notice)
         line = Gtk.Box(spacing=5)
         choices = column(2)
         self.attach = Gtk.MenuButton(tooltip_text="Attach a picture or a document", valign=Gtk.Align.END, popover=Gtk.Popover(child=choices))
@@ -951,7 +998,15 @@ class Window:
         self.model_choices = column(2)
         models = Gtk.ScrolledWindow(child=self.model_choices, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                     max_content_height=400, propagate_natural_height=True, propagate_natural_width=True)
-        self.picker = Gtk.MenuButton(tooltip_text="Choose a host and model for this chat", popover=Gtk.Popover(child=models), visible=False)
+        options = column(4)
+        self.menu_purpose = text_label("Chat model", "heading", margin_start=10, margin_top=4)
+        self.menu_scope = text_label("Changing this model also changes the chat.", "muted", margin_start=10, max_width_chars=36)
+        self.manage_models = button("Models and servers…", self.show_model_settings, "flat")
+        self.manage_models.get_child().set_xalign(0)
+        for child in (self.menu_purpose, self.menu_scope, models, Gtk.Separator(), self.manage_models):
+            options.append(child)
+        self.model_menu = Gtk.Popover(child=options)
+        self.picker = Gtk.MenuButton(tooltip_text="Choose a host and model for this chat", popover=self.model_menu, visible=False)
         self.picker.add_css_class("quiet")
         self.picker.connect("notify::active", lambda b, _: b.get_active() and self.load_models())      # a model pulled since shows
         self.work_choices = column(2)
@@ -959,9 +1014,11 @@ class Window:
                                      tooltip_text="The model a hand-off to the work tool uses in this conversation. Choosing one sends nothing.")
         self.worker.add_css_class("quiet")
         self.worker.connect("notify::active", lambda b, _: b.get_active() and self.load_work_models())
-        self.imaging = Gtk.ToggleButton(tooltip_text="Image mode: what you type goes to the image program whole, not to the model")
-        self.imaging.add_css_class("round")
-        face(self.imaging, "image-x-generic-symbolic", "Image")
+        for selector in (self.picker, self.worker, self.check_picker):
+            if hasattr(selector, "set_can_shrink"):
+                selector.set_can_shrink(True)
+        self.imaging = Gtk.ToggleButton(label="Image", tooltip_text="Draw from your exact words on this device. Turn off to return to chat.")
+        self.imaging.add_css_class("image-mode")
         self.imaging.connect("toggled", lambda b: self.set_image_mode(b.get_active()))
         self.mic = icon_button("audio-input-microphone-symbolic", "Mic", "Speak (press again to stop)", self.speak)
         self.stop = icon_button("media-playback-stop-symbolic", "Stop", "Stop answering", self.abort)
@@ -974,6 +1031,50 @@ class Window:
             line.append(w)
         box.append(line)
         return box
+
+    def build_tuning(self):
+        content = column(8, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        content.append(text_label("Image settings", "heading"))
+        self.steps_row = Gtk.Box(spacing=8)
+        self.steps = Gtk.SpinButton.new_with_range(1, 60, 1)
+        self.steps.set_numeric(True)
+        self.steps.set_width_chars(2)
+        self.steps.connect("value-changed", lambda *_: self.tuning_label())
+        self.steps_row.append(text_label("Steps", hexpand=True))
+        self.steps_row.append(self.steps)
+        self.reset_steps = button("Reset", lambda: self.steps.set_value(self.default_steps), "flat")
+        self.steps_row.append(self.reset_steps)
+        content.append(self.steps_row)
+        self.step_hint = text_label("", "muted", max_width_chars=36)
+        content.append(self.step_hint)
+        content.append(self.keep)
+        content.append(text_label("Choose a previous picture to reuse its seed for a variation.", "muted", max_width_chars=36))
+        content.append(Gtk.Separator())
+        self.review_in_images = Gtk.CheckButton(label="Review prompts written by chat")
+        self.reviewing.bind_property("active", self.review_in_images, "active", GObject.BindingFlags.BIDIRECTIONAL)
+        content.append(self.review_in_images)
+        content.append(text_label("When you ask in chat, edit the proposed prompt before it runs. Image mode uses your words directly.",
+                                  "muted", max_width_chars=36))
+        return Gtk.MenuButton(label="Tune", popover=Gtk.Popover(child=content), css_classes=["quiet"])
+
+    def tuning_label(self):
+        changed = self.default_steps is not None and self.steps.get_value_as_int() != self.default_steps
+        self.reset_steps.set_sensitive(changed)
+        self.tune.set_label(f"Tune · {self.steps.get_value_as_int()} steps" if changed else "Tune")
+
+    def sync_tuning(self):
+        """Switch defaults together with the renderer and its reference mode. Preserve an edit across redraws."""
+        reference = bool(self.chips)
+        default = self.presets.get("reference_steps" if reference else "steps", {}).get(self.preset)
+        key = self.preset, reference, default
+        if self.step_key != key:
+            self.step_key, self.default_steps = key, default
+            self.steps_row.set_visible(default is not None)
+            self.step_hint.set_text(f"This model uses {default} steps. More steps take longer." if default is not None
+                                    else "This preset controls its own step count.")
+            if default is not None:
+                self.steps.set_value(default)
+            self.tuning_label()
 
     def build_overlays(self):
         """What opens on top of the window: the quick switcher, and one sheet for the keys and for the capabilities."""
@@ -1158,7 +1259,11 @@ class Window:
         self.work(self.backend.comfy, lambda r, e: self.say(e.message if e else ""))
 
     def session(self, ident):
-        return next((s for s in self.sessions + self.found if s["id"] == ident), None)
+        # A search result can be older than the recent list. Its model belongs to
+        # the open conversation even after the search text has changed.
+        recent = next((s for s in self.sessions if s["id"] == ident), None)
+        active = getattr(self.convo, "session", None) if ident and ident == self.current else None
+        return recent or active or next((s for s in self.found if s["id"] == ident), None)
 
     def job(self):
         """The send in flight for the open conversation, if any. A picture takes a while: it holds up its own
@@ -1181,6 +1286,7 @@ class Window:
             self.web_links.clear()
         if state in ("paused", "down"):
             self.host_grants.clear()
+            self.check_host = None
         self.banner.set_visible(state != "up" and bool(detail or STATES.get(state)))
         self.banner_text.set_text(detail or STATES.get(state, ""))
         self.start.set_visible(state == "down")
@@ -1191,7 +1297,8 @@ class Window:
         busy = self.busy()
         self.stop.set_visible(busy and (bool(self.current) or self.making))
         self.go.set_visible(not busy)
-        self.go.set_sensitive(self.state != "paused" and not self.pasting)
+        self.go.set_sensitive(self.state != "paused" and not self.pasting and not self.switching
+                              and (not self.image_mode or self.settings_loaded))
         self.more.set_visible(bool(self.current and self.session(self.current)))
         found = self.session(self.current) if self.current else None
         self.title.set_text(model.title_text(found) if found else "New chat" if not self.current else "Loading…")
@@ -1203,9 +1310,18 @@ class Window:
             self.host_connect.set_visible(not connected)
             self.host_connect.set_sensitive(named.get("available", False) and self.state != "paused" and not self.switching)
             self.host_local.set_sensitive(not busy and not self.switching and self.state != "paused")
-        self.picker.set_visible(not self.image_mode and bool(named) and (len(self.models) > 1 or bool(named.get("host"))))
-        self.picker.set_label(model.label_text(named) if named else "")
-        self.picker.set_sensitive(not busy and not self.switching and self.state != "paused")
+        self.picker.set_visible(not self.image_mode)
+        for picker in (self.picker, self.check_picker):
+            title = model.label_text(named) if named else "Models"
+            if picker.get_label() != title:
+                picker.set_label(title)
+            purpose = "Check model and chat model" if picker is self.check_picker else "Chat model"
+            picker.set_tooltip_text(f"{purpose} · {title}" if named else "Models and servers")
+            picker.set_sensitive(not busy and not self.switching and self.state != "paused")
+        self.model_settings.set_sensitive(not self.applying_models)
+        self.manage_models.set_sensitive(not self.applying_models)
+        for name, choice in self.picks.items():
+            (choice.add_css_class if name == named.get("name") else choice.remove_css_class)("chosen-model")
         mode = self.mode_of(self.current)
         self.approve.set_label({"ask": "Asks first", "smart": "Smart", "auto": "Auto", "all": "Allows all"}[mode])
         self.approve.set_sensitive(self.settings_loaded)
@@ -1235,7 +1351,7 @@ class Window:
         self.preset_menu.set_visible(self.image_mode and bool(self.presets["names"]))
         self.preset_menu.set_sensitive(self.state != "paused")
         self.attach.set_tooltip_text("Choose a reference picture" if self.image_mode else "Attach a picture or a document")
-        self.refrow.set_visible(self.image_mode and bool(self.chips) and self.presets["strength"].get(self.preset) is not None)
+        self.image_controls(named)
         self.strip.set_visible(self.image_mode and bool(self.found_versions))
         self.keep.set_sensitive(self.seed is not None)
         self.keep.set_label(f"Keep seed {self.seed}" if self.seed is not None else "Keep seed")
@@ -1252,32 +1368,166 @@ class Window:
 
     # -- image mode and approvals
 
+    def image_controls(self, named):
+        if not self.image_mode:
+            self.refrow.set_visible(False)
+            self.image_notice.set_visible(False)
+            self.placeholder.set_text(model.ASK)
+            self.go.set_tooltip_text("Send (Enter)")
+            if self.go.has_css_class("generate"):
+                self.go.remove_css_class("generate")
+                face(self.go, "go-up-symbolic", "Send")
+            return
+        self.sync_tuning()
+        edit = self.preset in self.presets.get("edits", ())
+        variation = self.presets["strength"].get(self.preset) is not None
+        self.refrow.set_visible(bool(self.chips and variation))
+        self.placeholder.set_text(("Describe what to change in this picture" if edit else "Describe the entire new picture")
+                                  if self.chips else model.DESCRIBE)
+        self.go.set_tooltip_text("Generate on this device (Enter)")
+        self.go.add_css_class("generate")
+        action = "Edit image" if self.chips and edit else "Generate"
+        if self.go.get_label() != action:
+            self.go.set_label(action)
+        remote = bool(named.get("host"))
+        check = self.picture_check(self.current)
+        if self.check_result.get_active() != check:
+            self.check_result.set_active(check)
+        self.check_result.set_sensitive(self.settings_loaded and not self.switching)
+        self.check_picker.set_visible(check)
+        info = ""
+        if not self.presets["names"] and self.settings_loaded:
+            info = "No image model is configured on this device."
+        elif self.missing_preset and not self.preset:
+            info = "The selected image model is unavailable. Choose another or restore its files."
+        elif self.chips and self.preset and not (variation or edit):
+            info = "This model can’t use a reference. Choose an edit model or remove the picture."
+        elif remote:
+            info = (f"Checks send the image and prompt to {model.label_text(named)}." if check else
+                    "Draws on this device. The picture stays in this chat and may go to the server in a later turn.")
+        elif check and named and not named.get("available"):
+            info = "The check model is unavailable. Choose another or turn off Check result to draw without it."
+        elif self.presets.get("library_notes"):
+            info = "Some models are unavailable. See Models and servers → Model folder."
+        self.image_notice.set_text(info)
+        self.image_notice.set_visible(bool(info))
+
+    def picture_check(self, ident):
+        """A device preference never grants private servers permission to check pictures."""
+        selected = self.chat_model(ident)
+        if not selected.get("host"):
+            return self.local_check
+        return self.check_host == (ident, *engine.host_binding(selected))
+
+    def toggle_check(self, widget):
+        value = widget.get_active()
+        if value == self.picture_check(self.current):
+            return
+        selected = self.chat_model(self.current)
+        if selected.get("host"):
+            self.check_host = (self.current, *engine.host_binding(selected)) if value else None
+        else:
+            self.local_check = value
+            self.save_setting(self.backend.set_image_settings, {"image_check": value})
+        self.controls()
+
+    def library_changed(self):
+        self.load_models()
+        if self.settings_loaded:
+            self.load_settings(mode=False)
+
+    def watch_library(self, folders):
+        """Coalesce file operations and rescan only while the Image controls are open."""
+        for path in list(self.library_watches):
+            if path not in folders:
+                self.library_watches.pop(path).cancel()
+        for path in folders:
+            if path in self.library_watches:
+                continue
+            try:
+                watcher = Gio.File.new_for_path(path).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            except GLib.Error:
+                continue
+            watcher.connect("changed", self.library_event)
+            self.library_watches[path] = watcher
+
+    def library_event(self, watcher, file, other, event):
+        if self.closed or not self.image_mode or not self.settings_loaded:
+            return
+        if not other and (file.get_basename() or "").startswith("."):
+            return
+        if self.library_timeout:
+            GLib.source_remove(self.library_timeout)
+
+        def rescan():
+            self.library_timeout = 0
+            if self.image_mode and not self.closed:
+                self.load_settings(mode=False)
+            return False
+        self.library_timeout = GLib.timeout_add(450, rescan)
+
     def load_settings(self, mode=True):
         """The approval mode (with `mode`) and the image presets, read off the main loop. Until they are known every
         request is a card. Read again each time image mode is switched on, keeping the chosen preset while it exists."""
+        self.preset_load += 1
+        request = self.preset_load
+
         def done(result, error):
+            if not mode and request != self.preset_load:
+                return
             if mode:
                 self.settings_loaded = True
                 self.controls()
             if error:
+                self.pending_image = None
                 return self.say(error.message)
             if mode:
                 self.approval, self.review = result[0] if result[0] in config.APPROVAL_MODES else "ask", result[2] is True
+                options = result[3]
+                self.local_check = options["image_check"]
+                self.updating_options = True
+                self.shape_menu.set_selected(model.shape_names().index(options["image_shape"]))
+                self.updating_options = False
                 self.reviewing.set_active(self.review)
                 self.controls()
                 self.consider()
-            if result[1] == self.presets:
+            if self.image_mode:
+                self.watch_library(result[1].get("watch", ()))
+            if not mode and result[1] == self.presets:
                 return
             self.presets = result[1]
-            names = self.presets["names"]
-            want = model.image_preset(self.presets, self.preset)
-            if want not in names:
-                want = self.presets["default"] or (names[0] if names else None)
-            self.preset_menu.set_model(Gtk.StringList.new(model.preset_labels(self.presets)))
-            if want in names:
-                self.preset_menu.set_selected(names.index(want))
-            self.chose_preset()
-        self.work(lambda: (self.backend.approval() if mode else None, self.backend.presets(), self.backend.review() if mode else None), done)
+            saved = options["image_preset"] if mode else None
+            if saved:
+                self.explicit_preset = True
+            self.show_preset(saved or self.preset or self.missing_preset)
+            self.suggest_edit()
+            if mode and self.pending_image:
+                pending, self.pending_image = self.pending_image, None
+                if self.image_mode and pending == (self.convo, self.text()) and not self.chips:
+                    self.send()
+        self.work(lambda: (self.backend.approval() if mode else None, self.backend.presets(),
+                           self.backend.review() if mode else None, self.backend.image_settings() if mode else None), done)
+
+    def show_preset(self, name):
+        """Keep the chosen generator even when its folder disappears mid-draft."""
+        names = self.presets["names"]
+        want = model.image_preset(self.presets, name)
+        self.missing_preset = want if self.explicit_preset and want not in names else None
+        if want not in names and not self.missing_preset:
+            want = self.presets["default"] or (names[0] if names else None)
+            self.explicit_preset = False
+        self.updating_options = True
+        labels = model.preset_labels(self.presets)
+        # Gtk.DropDown auto-selects the first item in a nonempty model.
+        if self.missing_preset:
+            labels.append("Unavailable")
+        self.preset_menu.set_model(Gtk.StringList.new(labels))
+        if want in names:
+            self.preset_menu.set_selected(names.index(want))
+        elif self.missing_preset:
+            self.preset_menu.set_selected(len(names))
+        self.updating_options = False
+        self.chose_preset()
 
     def set_image_mode(self, on):
         """Image mode: Send hands the words to the image program instead of the model, and the attachment is the reference."""
@@ -1290,14 +1540,47 @@ class Window:
         self.image_mode = bool(on)
         if self.imaging.get_active() != self.image_mode:
             return self.imaging.set_active(self.image_mode)
-        self.placeholder.set_text(model.DESCRIBE if self.image_mode else model.ASK)
-        if self.image_mode:                                     # the presets as configured now, or after a first read that failed
-            self.load_settings(mode=False)
+        active, other = (self.check_picker, self.picker) if self.image_mode else (self.picker, self.check_picker)
+        if not active.get_popover():
+            other.popdown()
+            other.set_popover(None)
+            active.set_popover(self.model_menu)
+        self.menu_purpose.set_text("Check model" if self.image_mode else "Chat model")
+        self.menu_scope.set_visible(self.image_mode)
+        if self.image_mode:
+            if self.settings_loaded:
+                self.load_settings(mode=False)
+            self.suggest_edit()
+        else:
+            self.pending_image = None
+            self.watch_library(())
         self.controls()
 
-    def chose_preset(self):
+    def suggest_edit(self):
+        """Offer instruction edits on first reference, without overriding a deliberate model or replay."""
+        if self.image_mode and self.chips and not self.explicit_preset and self.presets.get("edits"):
+            edit = model.image_preset(self.presets, None, reference=True)
+            if edit in self.presets["names"]:
+                self.updating_options = True
+                self.preset_menu.set_selected(self.presets["names"].index(edit))
+                self.updating_options = False
+
+    def chose_shape(self, widget, _):
+        at = widget.get_selected()
+        if at < len(model.shape_names()):
+            self.shape = model.shape_names()[at]
+            if not self.updating_options and self.settings_loaded:
+                self.save_setting(self.backend.set_image_settings, {"image_shape": self.shape})
+
+    def chose_preset(self, widget=None, *_):
         names, at = self.presets["names"], self.preset_menu.get_selected()
         self.preset = names[at] if at < len(names) else None
+        if self.preset and self.missing_preset and not self.updating_options:
+            self.missing_preset = None
+            self.preset_menu.get_model().remove(len(names))
+        if widget and self.preset and self.settings_loaded and not self.updating_options:
+            self.explicit_preset = True
+            self.save_setting(self.backend.set_image_settings, {"image_preset": self.preset})
         if (strength := self.presets["strength"].get(self.preset)) is not None:
             self.strength.set_value(strength)
         self.controls()
@@ -1306,7 +1589,7 @@ class Window:
         return "all" if ident and ident == self.all_in else self.approval
 
     def save_setting(self, setter, value):
-        """Both settings share a file. Serialize their read/modify/write cycles, including rapid changes."""
+        """Serialize preference writes, including rapid changes."""
         def save():
             try:
                 if setter(value):
@@ -1348,7 +1631,7 @@ class Window:
 
     def on_screen(self, ident):
         """A Wayland compositor can suspend a window on a hidden workspace without GTK hiding it."""
-        return bool(ident) and ident == self.current and not self.preview.picture and not self.privacy_dialog and not self.host_dialog and (
+        return bool(ident) and ident == self.current and not self.preview.picture and not self.privacy_dialog and not self.host_dialog and not self.model_dialog and (
             (self.win.get_visible() and not self.win.is_suspended()) or getattr(self.app, "hidden", False))
 
     def visibility_changed(self, *_):
@@ -1454,13 +1737,53 @@ class Window:
         ref = request.get("ref")
         chips = [{"path": ref, "name": model.one_line(os.path.basename(ref), 60), "kind": "image", "ours": False}] if ref else []
         preset = model.image_preset(self.presets, request.get("preset"))
-        self.post(request["text"], chips, picture={"preset": preset, "size": request.get("size"), "strength": request.get("strength")})
+        self.post(request["text"], chips, picture={"preset": preset, "size": request.get("size"), "strength": request.get("strength"),
+                                                   **model.image_steps(request)})
 
     def use_reference(self, path):
         """Check the picture before switching modes, leaving the draft alone on failure."""
         self.attach_file(path, as_reference=True)
 
     # -- models
+
+    def show_model_settings(self, candidate=None):
+        from panel import model_settings
+        self.model_menu.popdown()
+        self.approve.popdown()
+        model_settings.show(self, candidate)
+
+    def invalidate_models(self):
+        """Drop old menu actions and their approvals before attaching a different engine."""
+        self.model_load += 1
+        self.host_grants.clear()
+        self.check_host = None
+        self.models, self.picks, self.library_files = [], {}, []
+        while child := self.model_choices.get_first_child():
+            self.model_choices.remove(child)
+
+    def models_changed(self):
+        """Apply an explicit edit without carrying a grant to a new model or server."""
+        self.invalidate_models()
+        self.draft_host = self.choice = None
+        self.applying_models = self.switching = True
+        self.controls()
+        self.say("Applying model settings…")
+
+        def done(restarted, error):
+            self.applying_models = self.switching = False
+            if error:
+                self.say(f"{error.message} {error.hint}".strip())
+                self.load_models()
+                self.controls()
+                return
+            self.say("Models saved.")
+            if restarted or self.client:
+                self.reattach()
+            else:
+                self.load_models()
+                self.controls()
+            self.visibility_changed()
+        self.work(self.backend.apply_model_changes, done)
 
     def chat_model(self, ident):
         found = self.session(ident) if ident else None
@@ -1475,7 +1798,7 @@ class Window:
         selected = self.chat_model(ident)
         if not selected.get("host"):
             return {}
-        if (token := self.host_grants.get(ident)) and token == (selected["name"], selected.get("port")):
+        if (token := self.host_grants.get(ident)) and token == engine.host_binding(selected):
             return {"confirmed_host": token}
         return None
 
@@ -1491,7 +1814,7 @@ class Window:
                 return
             if selected not in self.models or previous != self.chat_model(self.current).get("name"):
                 return self.say("The model changed. Choose it again to connect.")
-            then((selected["name"], selected["port"]))
+            then(engine.host_binding(selected))
 
         self.host_dialog = HostDialog(self, selected, accepted, sending=sending, again=again)
         if not getattr(self.app, "hidden", False):
@@ -1500,6 +1823,9 @@ class Window:
     def reconnect_host(self, send=None):
         """An engine may remember the conversation's host. It never remembers the user's approval."""
         def connect(token):
+            if self.current and not self.busy():
+                # The same server and tag can now have a different tool policy.
+                return self.pick(token[0], token, after=send)
             self.host_grants[self.current] = token
             self.controls()
             if send:
@@ -1510,6 +1836,7 @@ class Window:
     def use_device(self):
         """Revoke immediately, even when the local model cannot be loaded."""
         self.host_grants.pop(self.current, None)
+        self.check_host = None
         self.controls()
         if not self.current:
             self.draft_host = None
@@ -1522,27 +1849,47 @@ class Window:
     def load_models(self):
         """Refresh local and configured host availability whenever the picker opens."""
         source = self.client or self.backend
+        self.model_load += 1
+        request = self.model_load
 
-        def done(models, error):
-            if error or source is not (self.client or self.backend) or models == self.models:
+        def done(result, error):
+            if request != self.model_load or source is not (self.client or self.backend):
                 return
+            if error:
+                return self.say(error.message)
+            models, files = result
+            if models == self.models and files == self.library_files:
+                return
+            self.library_files = files
             self.models, self.picks = models, {}
             while child := self.model_choices.get_first_child():
                 self.model_choices.remove(child)
-            grouped, group = any(m.get("host") for m in models), ""
+            group = ""
             for m in models:
-                if grouped and m.get("host", "local") != group:
+                if m.get("host", "local") != group:
                     group = m.get("host", "local")
-                    self.model_choices.append(text_label(m.get("host_label", "On this device"), "muted",
+                    location = f"Private server · {m['host_label']}" if m.get("host") else "On this device"
+                    self.model_choices.append(text_label(location, "group",
                                                         margin_start=12, margin_top=6, max_width_chars=38))
                 self.picks[m["name"]] = button(model.menu_text(m), lambda m=m: self.pick(m["name"]), "flat")
                 self.picks[m["name"]].set_sensitive(bool(m.get("available")))
                 self.picks[m["name"]].get_child().set_xalign(0)
+                self.picks[m["name"]].get_child().set_max_width_chars(46)
+                self.picks[m["name"]].get_child().set_ellipsize(Pango.EllipsizeMode.END)
                 self.picks[m["name"]].set_tooltip_text(m["name"])
                 self.model_choices.append(self.picks[m["name"]])
+            if files:
+                self.model_choices.append(text_label("Model folder · import to Ollama", "group", margin_start=12, margin_top=6))
+            for entry in files:
+                item = button(f"{entry['label']}  ·  Import…", lambda e=entry: self.show_model_settings(e), "flat")
+                item.get_child().set_xalign(0)
+                item.get_child().set_max_width_chars(46)
+                item.get_child().set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                item.set_tooltip_text(entry["path"])
+                self.model_choices.append(item)
             self.fill()
             self.draw()
-        self.work(source.models, done)
+        self.work(lambda: (source.models(), self.backend.model_files() if hasattr(self.backend, "model_files") else []), done)
 
     def load_work_models(self):
         """The work model menu's entries, read off the main loop (a remote one is asked of the user's opencode)."""
@@ -1576,9 +1923,9 @@ class Window:
         self.work_choice.pop(self.current, None)
         self.controls()
 
-    def pick(self, name, token=None):
+    def pick(self, name, token=None, *, after=None):
         """Local choices persist across chats. A host connection is granted to one chat only."""
-        self.picker.popdown()
+        self.model_menu.popdown()
         client, ident, found = self.client, self.current, self.session(self.current)
         selected = next((m for m in self.models if m["name"] == name and m.get("available")), None)
         if not selected or self.busy() or self.switching or self.state == "paused":
@@ -1596,14 +1943,17 @@ class Window:
             self.choice = name
 
         def remember():
+            if not token or self.check_host != (ident, *token):
+                self.check_host = None
             self.host_grants.pop(ident, None)
             if token:
                 self.host_grants[ident] = token
             if not ident:
                 self.draft_host = name if token else None
-        if not ident or found.get("model") == name:
+        if not ident or (not token and found.get("model") == name):
             remember()
             return self.draw()
+        draft = self.convo, self.text(), list(self.chips), self.image_mode
         self.switching = True
         self.controls()
 
@@ -1613,32 +1963,44 @@ class Window:
                 self.say(f"{error.message} {error.hint}".strip())
             elif self.client is client:
                 remember()
+                if current := self.session(ident):
+                    current.update(result)
                 for s in self.sessions + self.found:
                     if s["id"] == ident:
                         s.update(result)
             self.fill()
             self.draw()
+            if after and not error and self.client is client and self.current == ident and self.host_grants.get(ident) == token:
+                if draft == (self.convo, self.text(), self.chips, self.image_mode):
+                    after()
+                else:
+                    self.say("The draft changed while connecting. Review it before sending.")
         route = {"confirmed_host": token} if token else {}
         self.work(lambda: client.switch_model(ident, name, **route), done)
 
-    def connect(self, start=False, then=None):
+    def connect(self, start=False, then=None, *, image_only=False):
         """Find the running engine, or start it when asked, and read its events from then on. `then(error)` is
         called once the engine is there (error None) or cannot be had."""
         if then:
             self.waiters.append(then)
+        if start:
+            self.image_start = image_only
         self.wanted = self.wanted or start
         if self.client:
             return self.flush(None)
         if self.connecting:
             return
         self.connecting, start, self.wanted = True, self.wanted, False
+        image_only = start and self.image_start
         if start:
             self.set_state("starting")
 
         def job():
             if self.backend.paused():
                 raise WiError("paused", STATES["paused"])
-            client = self.backend.connect() if start or self.backend.running() else None
+            client = None
+            if start or self.backend.running():
+                client = self.backend.connect(image_only=True) if image_only else self.backend.connect()
             return (client, self.backend.identity(client)) if client is not None else None
 
         def done(found, error):
@@ -1646,7 +2008,7 @@ class Window:
             if found is not None:
                 return self.adopt(*found)
             if not error and self.wanted:                       # something asked for a start while we were only looking
-                return self.connect(start=True)
+                return self.connect(start=True, image_only=self.image_start)
             paused = bool(error) and error.code == "paused"
             self.set_state("paused" if paused else "down", "" if paused or not error else f"{error.message} {error.hint}".strip())
             self.flush(error or WiError("engine_down", STATES["down"]))
@@ -1676,7 +2038,7 @@ class Window:
             self.client.close()
         self.tmux_links.clear()
         self.web_links.clear()
-        self.host_grants.clear()
+        self.invalidate_models()
         self.client, self.running, self.remote_runs, self.resynced = None, set(), {}, True
         self.controls()
         self.fill()
@@ -1704,7 +2066,7 @@ class Window:
         less and less often (after 2 s at first, then up to every 30 s). And an engine that was restarted underneath
         the window (another process, another port) is seen here by its identity and attached to again, long before
         the old event stream gives up."""
-        if self.privacy_dialog:
+        if self.privacy_dialog or self.applying_models:
             return True
         idle = self.state == "down" and not self.client and not self.connecting
         look, client = idle and time.monotonic() >= self.retry_at, self.client
@@ -1715,7 +2077,7 @@ class Window:
             return paused, look and now is not None and self.backend.running(), now
 
         def done(result, error):
-            if self.privacy_dialog:
+            if self.privacy_dialog or self.applying_models:
                 return
             paused, started, now = result or (None, False, None)
             if paused is True and self.state != "paused":
@@ -1810,6 +2172,8 @@ class Window:
         def done(sessions, error):
             self.listing = False
             if error is None and client is self.client:
+                if self.current:
+                    self.convo.session = self.session(self.current)
                 self.sessions = sessions
                 self.fill()
             elif error and error.code == "engine_down":
@@ -1828,7 +2192,7 @@ class Window:
             n = self.searches
 
             def done(found, error):
-                if n == self.searches and found:
+                if n == self.searches and client is self.client and found:
                     self.found = found
                     self.fill()
             self.work(lambda: client.sessions(30, text), done)
@@ -1999,7 +2363,7 @@ class Window:
         self.opened, self.kept, self.version, self.seed = set(), 0, None, None
         self.work_choice.pop(None, None)                        # every new conversation hands off locally until chosen otherwise
         self.host_grants.pop(None, None)
-        self.draft_host = None
+        self.draft_host = self.check_host = self.pending_image = None
         self.keep.set_active(False)
         self.loads += 1
         self.list.unselect_all()
@@ -2013,8 +2377,9 @@ class Window:
         if ident == self.current:
             return
         self.host_grants.pop(None, None)
-        self.draft_host = None
+        self.draft_host = self.check_host = self.pending_image = None
         self.current, self.convo, self.sent_at, self.first_text, self.stick = ident, model.Conversation(), None, None, True
+        self.convo.session = self.session(ident)
         self.opened, self.kept, self.version, self.seed = set(), 0, None, None
         self.keep.set_active(False)
         self.unseen.discard(ident)
@@ -2032,6 +2397,8 @@ class Window:
         self.loads += 1
         n = self.loads
         known = {p["id"] for p in self.perms.waiting(ident) if p["state"] == "waiting"}
+        unlisted = not any(s["id"] == ident for s in self.sessions)
+        prior_model = (self.session(ident) or {}).get("model")
 
         def done(result, error):
             if n != self.loads or convo is not self.convo or client is not self.client:
@@ -2042,6 +2409,10 @@ class Window:
                 elif error.code == "engine_down":
                     self.lost(of=client)
                 return self.say(error.message)
+            # Direct opens and reconnects can lack a sidebar record. Don't undo
+            # a model selection made while this read was in flight.
+            if result[2] and (self.session(ident) or {}).get("model") == prior_model:
+                convo.session = result[2]
             convo.load(result[0])
             # Stop or a reply from another client can retire a request without a matching stream event.
             # Only retire requests that were already waiting when this read began.
@@ -2053,7 +2424,7 @@ class Window:
             self.consider()
             self.fill()
             self.draw()
-        self.work(lambda: (client.messages(ident), client.permissions(ident)), done)
+        self.work(lambda: (client.messages(ident), client.permissions(ident), client.get(ident) if unlisted else None), done)
 
     def items(self):
         if self.current and not self.convo.loaded and not self.convo.messages:
@@ -2158,14 +2529,26 @@ class Window:
             return
         self.version, self.seed = key, v["seed"]
         self.buffer.set_text(v["prompt"])
-        preset = model.image_preset(self.presets, v["preset"])
-        if preset in self.presets["names"]:
-            self.preset_menu.set_selected(self.presets["names"].index(preset))
+        if v["preset"]:
+            self.explicit_preset = True
+            self.show_preset(v["preset"])
+        self.updating_options = True
         self.shape_menu.set_selected(model.shape_names().index(v["size"]) if v["size"] in model.shape_names() else 0)
+        self.updating_options = False
         for chip in self.chips:
             self.unattach(chip)
+
+        def restore():
+            if self.version != key:
+                return
+            if v["strength"] is not None:
+                self.strength.set_value(v["strength"])
+            if self.default_steps is not None:
+                self.steps.set_value(v.get("steps", self.default_steps))
         if v["ref"]:
-            self.attach_file(v["ref"], then=lambda: v["strength"] is not None and self.strength.set_value(v["strength"]))
+            self.attach_file(v["ref"], then=restore, version=key)
+        else:
+            restore()
         self.draw_strip()
         self.controls()
         self.reveal(key)
@@ -2429,10 +2812,17 @@ class Window:
         text = self.text().strip()
         if not text or self.state == "paused" or self.busy() or self.switching or self.pasting:
             return
+        if self.image_mode and not self.settings_loaded:
+            return self.say("Loading image settings…")
+        if self.image_mode and not self.preset:
+            return self.say("Choose an available image model first." if self.presets["names"]
+                            else "No image model is configured on this device.")
         limit = model.PROMPT_LIMIT if self.image_mode else engine.TEXT_LIMIT
         if len(text) > limit:
             return self.say(f"That is longer than {limit:,} characters.")
         chips = self.chips
+        if self.image_mode and chips and self.preset and self.preset not in self.presets.get("edits", ()) and self.presets["strength"].get(self.preset) is None:
+            return self.say("Choose an image model that takes a reference, or remove the picture.")
         if not self.uses_tools() and any(c.get("kind") == "document" and c.get("inline") is None for c in chips):
             return self.say("This document requires the work tool. Choose a model with tools first.")
         if self.host_args(self.current) is None:
@@ -2440,12 +2830,20 @@ class Window:
         extra = "" if self.image_mode else self.extra(chips)
         if len(extra) > engine.EXTRA_LIMIT:
             return self.say("The attached text is too long to send with one message: remove a document.")
-        self.buffer.set_text("")
-        self.set_chips([])
+        # Snapshot controls before clearing the reference, which changes the sampler defaults.
         shape = None if self.shape == "auto" else self.shape
         strength = round(self.strength.get_value(), 2) if chips and self.presets["strength"].get(self.preset) is not None else None
         seed = self.seed if self.keep.get_active() else None
-        self.post(text, chips, picture={"preset": self.preset, "size": shape, "strength": strength, "seed": seed} if self.image_mode else None, extra=extra)
+        picture = None
+        if self.image_mode:
+            picture = {"preset": self.preset, "size": shape, "strength": strength, "seed": seed}
+            if self.default_steps is not None:
+                self.steps.update()
+                if self.steps.get_value_as_int() != self.default_steps:
+                    picture["steps"] = self.steps.get_value_as_int()
+        self.buffer.set_text("")
+        self.set_chips([])
+        self.post(text, chips, picture=picture, extra=extra)
 
     def extra(self, chips, work=None):
         """What follows the words, in the fixed forms of model.documents_text and model.work_note: the attached
@@ -2516,8 +2914,8 @@ class Window:
 
     def post(self, text, chips, name=None, title=None, picture=None, extra="", session=None):
         """Show the words and send them: to the open conversation, or to a new one on `name` (default: this window's choice).
-        With `picture` ({"preset", "size", "strength", "seed"}) the words go to the image program instead, whole and
-        unread by any model; the one chip is the reference. The picture is kept in the conversation and then checked.
+        With `picture` the image program receives the exact words and an optional reference.
+        The picture stays in the conversation. Only an enabled result check requests an immediate model turn.
         `extra` follows the words to the model in its fixed form (documents, the work model) and is not drawn as words."""
         # A reviewed picture belongs to the chat that requested it, even if the user switched
         # conversations while the engine was acknowledging the refusal of the original prompt.
@@ -2525,6 +2923,9 @@ class Window:
         route = self.host_args(target)
         if route is None:
             return self.say("Connect to the host before sending to this chat.")
+        check = picture is not None and self.picture_check(target)
+        check_model = self.chat_model(target).get("name") if check else None
+        image_only = picture is not None and not check and not route
         convo, name = self.convo if target == self.current else model.Conversation(), name or self.draft_host or self.choice
         self.unchosen(target)
         ref = chips[0]["path"] if picture is not None and chips else None
@@ -2548,6 +2949,8 @@ class Window:
                 if not self.text().strip():
                     self.buffer.set_text(text)
                 self.set_chips(chips)
+                if picture and picture.get("steps") and self.default_steps is not None and self.preset == picture.get("preset"):
+                    self.steps.set_value(picture["steps"])
                 self.draw()
             else:
                 for path in job["temporary"]:
@@ -2578,6 +2981,8 @@ class Window:
                 return failed(error)
             if route:
                 self.host_grants[made["id"]] = route["confirmed_host"]
+                if check and self.check_host == (None, *route["confirmed_host"]):
+                    self.check_host = (made["id"], *route["confirmed_host"])
             if convo is self.convo:
                 self.current = made["id"]
                 self.host_grants.pop(None, None)
@@ -2608,7 +3013,7 @@ class Window:
             if picture is not None:
                 return self.work(lambda: client.image_turn(ident, text, picture.get("preset"), picture.get("size"), ref, picture.get("strength"), cancel=job["cancel"],
                                                            seed=picture.get("seed"), progress=lambda words: self.closed or GLib.idle_add(lambda: progress(words) and False),
-                                                           **route),
+                                                           check=check, check_model=check_model, **model.image_steps(picture), **route),
                                  lambda _, error: (self.running.discard(ident), self.mark(ident), sent(ident, error)))
             files = [c["path"] for c in pictures]
             self.work((lambda: client.send(ident, text, files, extra, **route)) if extra else (lambda: client.send(ident, text, files, **route)),
@@ -2620,11 +3025,13 @@ class Window:
                 return failed(error or WiError("engine_down", STATES["down"]))
             if target:
                 return deliver(target)
-            self.work(lambda: client.create(title or text, model=name, **route), created)
-        self.connect(start=True, then=begin)
+            options = {"image_only": True} if image_only else route
+            self.work(lambda: client.create(title or text, model=name, **options), created)
+        self.connect(start=True, then=begin, image_only=image_only)
 
     def set_chips(self, chips):
         self.chips = list(chips)[-1:] if self.image_mode else list(chips)      # one reference: the newest
+        self.suggest_edit()
         while child := self.chiprow.get_first_child():
             self.chiprow.remove(child)
         for chip in self.chips:
@@ -2729,7 +3136,7 @@ class Window:
             Path(temporary).unlink(missing_ok=True)
         self.say(problem)
 
-    def attach_file(self, path, ours=False, then=None, *, as_reference=False):
+    def attach_file(self, path, ours=False, then=None, *, as_reference=False, version=None):
         """Add a picture or a document as a chip, or say why not. The file is looked at off the main loop: a picture
         goes to the model as before; a document is named to it, or sent as text when it is small plain text (see
         model.check_document). In image mode only a picture is taken: the reference. `ours` marks a screenshot or
@@ -2739,6 +3146,8 @@ class Window:
         held = [] if imaging else list(self.chips)
 
         def done(result, error):
+            if version is not None and (self.version != version or self.convo is not convo):
+                return
             if switch and not error:
                 if self.convo is not convo or self.state == "paused":
                     return self.say("The chat changed. Choose the reference again.")
@@ -2869,7 +3278,12 @@ class Window:
         elif step == "image":                                   # after "new": the launcher's "image: …"
             self.set_image_mode(True)
             self.buffer.set_text(opts["image"])
-            self.send()
+            if not self.image_mode or self.chips:
+                return self.say("Review your attachments before generating.")
+            if not self.settings_loaded:
+                self.pending_image = (self.convo, self.text())
+            else:
+                self.send()
         elif step == "select":
             self.open(opts["session"])
         elif step == "snapshot":
@@ -2907,6 +3321,9 @@ class Window:
         if self.closed or (self.privacy_dialog and self.privacy_dialog.deleting):
             return
         self.closed = True
+        self.watch_library(())
+        if self.library_timeout:
+            GLib.source_remove(self.library_timeout)
         if self.pasting:
             self.pasting.cancel()
         if self.paste_path:

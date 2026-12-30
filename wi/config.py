@@ -13,6 +13,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 # An Ollama model as it is pulled (library or namespace/name, with or without a tag), and an image preset's name.
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}")
 HOST_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
+RESERVED_HOSTS = {"local", "unavailable"}  # On-device and removed-host entries in the chat picker.
 HOST_MODEL = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?")
 PRESET = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 APPROVAL_MODES = ("smart", "ask", "auto")  # Persistent modes only. "all" belongs to one open conversation.
@@ -71,31 +72,32 @@ def model_list(value, fallback):
     return list(dict.fromkeys(names)) or ([fallback] if MODEL.fullmatch(fallback) else [])
 
 
+def host_label(text):
+    return isinstance(text, str) and 0 < len(text) <= 80 and text.isprintable() and text == text.strip()
+
+
+def host_model(name):
+    return (isinstance(name, str) and len(name) <= 128 and bool(HOST_MODEL.fullmatch(name))
+            and not re.search(r"cloud\b|[-:]cloud|:local$", name, re.IGNORECASE))
+
+
 def engine_hosts(value, local_port):
     """Only explicitly configured loopback forwards. Drop ambiguous destinations, including both sides of a port collision."""
     if not isinstance(value, dict) or len(value) > 8:
         return {}
-
-    def label(text):
-        return isinstance(text, str) and 0 < len(text) <= 80 and text.isprintable() and text == text.strip()
-
-    def model(name):
-        return (isinstance(name, str) and len(name) <= 128 and HOST_MODEL.fullmatch(name)
-                and not re.search(r"[-:]cloud|:local$", name, re.IGNORECASE))
-
     ports = [h.get("port") for h in value.values() if isinstance(h, dict)]
     hosts = {}
     for key, host in value.items():
-        if not (isinstance(key, str) and HOST_ID.fullmatch(key) and key != "local" and isinstance(host, dict)):
+        if not (isinstance(key, str) and HOST_ID.fullmatch(key) and key not in RESERVED_HOSTS and isinstance(host, dict)):
             continue
         backend = host.get("backend", "ollama")
         if backend not in ("ollama", "llama.cpp") or host.keys() - {"label", "port", "models", "tool_models", "backend"}:
             continue
         port, name = host.get("port"), host.get("label", key)
-        if not (type(port) is int and 1024 <= port <= 65535 and port != local_port and ports.count(port) == 1 and label(name)):
+        if not (type(port) is int and 1024 <= port <= 65535 and port != local_port and ports.count(port) == 1 and host_label(name)):
             continue
         models, tools = host.get("models"), host.get("tool_models", [])
-        if not (isinstance(models, dict) and models and all(model(tag) and label(text) for tag, text in models.items())):
+        if not (isinstance(models, dict) and models and all(host_model(tag) and host_label(text) for tag, text in models.items())):
             continue
         if backend == "ollama" and len({tag.lower().removesuffix(":latest") for tag in models}) != len(models):
             continue
@@ -141,6 +143,16 @@ def refuse_if_paused(cfg):
 
 
 def load(env=None):
+    """The declared configuration plus any additional models saved in the app."""
+    from wi import model_preferences
+    env = os.environ if env is None else env
+    cfg = managed(env)
+    model_preferences.apply(cfg, env)
+    return cfg
+
+
+def managed(env=None):
+    """Read the host configuration alone. The app never edits this file."""
     env = os.environ if env is None else env
     data, target = {}, path(env)
     try:
@@ -169,6 +181,7 @@ def load(env=None):
         "tmux_allow_reads": data.get("tmux_allow_reads") is True,
         "index_sources": argv_list(data.get("index_sources")),
         "ollama_port": port,
+        "model_cache": dict(data["model_cache"]) if isinstance(data.get("model_cache"), dict) else {},
         "ollama_model": env.get("WI_OLLAMA_MODEL") or data.get("ollama_model") or "",
         # Ask the model for every question, not only with --think. It loads on the discrete GPU on demand.
         "ollama_auto": (env.get("WI_OLLAMA_AUTO") or str(data.get("ollama_auto", ""))).lower() in ("1", "true"),

@@ -64,12 +64,26 @@
 .assistant dropdown popover row image { margin-left: 10px; }
 .assistant button.quiet, .assistant menubutton.quiet > button,
 .assistant dropdown.image-picker > button { color: @wi_base04; font-size: 13px; padding: 3px 8px; background: transparent; }
-.assistant dropdown.image-picker > button > box > stack > row { padding: 0; }
+.assistant dropdown.image-picker > button > box > stack > row,
+.assistant dropdown.model-runtime > button > box > stack > row { padding: 0; }
+.assistant .card entry { background: shade(@wi_base00, 1.04); }
+.assistant button.chosen-model, .assistant button.image-mode:checked { background: alpha(@wi_base0C, 0.16); color: @wi_base0C; }
+.assistant button.image-mode { background: transparent; color: @wi_base04; padding: 3px 8px; font-size: 13px; }
+.assistant button.image-mode:hover { background: @wi_base02; }
+.assistant .inputrow checkbutton { font-size: 13px; }
+.assistant spinbutton { background: @wi_base00; color: @wi_base06; border-radius: 8px; border: 1px solid @wi_base03; }
+.assistant spinbutton button { padding: 2px 5px; }
+.assistant spinbutton text { padding: 4px 8px; }
 .assistant button.round, .assistant menubutton.round > button { padding: 5px; min-width: 24px; background: transparent; }
 .assistant button.quiet:hover, .assistant menubutton.quiet > button:hover,
 .assistant dropdown.image-picker > button:hover, .assistant dropdown.image-picker > button:checked,
 .assistant button.round:hover, .assistant menubutton.round > button:hover { background: @wi_base02; color: @wi_base06; }
 .assistant button.round:checked, .assistant menubutton.automatic > button { background: alpha(@wi_base0C, 0.16); color: @wi_base0C; }
+.assistant .inputrow button.suggested-action { background: @wi_base0C; color: @wi_base00; }
+.assistant .inputrow button.suggested-action:hover { background: mix(@wi_base0C, @wi_base06, 0.25); }
+.assistant .inputrow button.generate { padding: 4px 12px; font-size: 13px; }
+.assistant checkbutton check { background: @wi_base00; border: 1px solid @wi_base03; box-shadow: none; }
+.assistant checkbutton check:checked { color: @wi_base00; background: @wi_base0C; border-color: @wi_base0C; }
 .assistant button.latest { background: @wi_base02; border-color: @wi_base03; border-radius: 18px; margin-bottom: 6px; font-size: 13px; }
 .assistant .tag.remote, .assistant menubutton.remote > button { color: mix(@wi_base08, @wi_base06, 0.6); border-color: @wi_base08; }
 .assistant button.recording, .assistant button.destructive-action { background: mix(@wi_base00, @wi_base08, 0.48); color: @wi_base06; }

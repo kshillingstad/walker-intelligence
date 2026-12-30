@@ -187,6 +187,25 @@ class EnsureModel(Case):
         self.assertEqual(agent.ensure_model(self.cfg()), "base:9b-32k")
         self.assertEqual([c[1] for c in self.ollama.calls], ["tags"])
 
+    def test_remote_base_or_context_alias_is_never_used_or_copied(self):
+        for name in ("base:9b", "base:9b-32k"):
+            for key in ("remote_host", "remote_model"):
+                with self.subTest(tag=name, alias=key):
+                    rows = [{"name": "base:9b"}, {"name": name, key: "example.invalid"}, {"name": "base:9b-32k"}]
+                    with mock.patch.object(agent, "call", return_value=(200, {"models": rows})) as call:
+                        with self.assertRaises(WiError) as c:
+                            agent.ensure_model(self.cfg())
+                        self.assertEqual(c.exception.code, "agent_unavailable")
+                        self.assertEqual([args.args[0] for args in call.call_args_list], ["GET"])
+
+    def test_unverifiable_or_non_chat_tags_do_not_trigger_creation(self):
+        for response in ((500, {"models": [{"name": "base:9b"}]}), (200, None), (200, {"models": "bad"}),
+                         (200, {"models": [{"name": "base:9b", "capabilities": ["embedding"]}]})):
+            with mock.patch.object(agent, "call", return_value=response) as call:
+                with self.assertRaises(WiError):
+                    agent.ensure_model(self.cfg())
+                call.assert_called_once()
+
     def test_missing_derived_model_is_created_from_the_base(self):
         self.ollama.models = ["base:9b"]
         agent.ensure_model(self.cfg())

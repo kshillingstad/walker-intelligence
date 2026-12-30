@@ -30,7 +30,7 @@ class DirectActivity(unittest.TestCase):
                 mock.patch.object(self.client, "check", side_effect=observe) as check:
             self.client.image_turn("ses_test", "a cube")
             self.client.image_turn("ses_test", "a sphere", check=False)
-            check.assert_called_once_with("ses_test", "a cube", confirmed_host=None)
+            check.assert_called_once_with("ses_test", "a cube", confirmed_host=None, expected_model=None)
         self.assertEqual(self.events, [{"ses_test"}, set()] * 2)
         self.assertEqual(list(self.base.iterdir()), [])
 
