@@ -7,18 +7,30 @@
   }: let
     each = nixpkgs.lib.genAttrs ["x86_64-linux" "aarch64-linux"];
   in {
-    packages = each (system: {
-      default = nixpkgs.legacyPackages.${system}.callPackage ./nix/ambient.nix {};
-      wi = nixpkgs.legacyPackages.${system}.callPackage ./nix/wi.nix {};
-      wi-ask = nixpkgs.legacyPackages.${system}.callPackage ./nix/panel.nix {};
-      wi-assistant = nixpkgs.legacyPackages.${system}.callPackage ./nix/assistant.nix {};
-      wi-bar = nixpkgs.legacyPackages.${system}.callPackage ./nix/bar.nix {};
-    });
+    packages = each (system:
+      {
+        default = nixpkgs.legacyPackages.${system}.callPackage ./nix/ambient.nix {};
+        wi = nixpkgs.legacyPackages.${system}.callPackage ./nix/wi.nix {};
+        wi-ask = nixpkgs.legacyPackages.${system}.callPackage ./nix/panel.nix {};
+        wi-assistant = nixpkgs.legacyPackages.${system}.callPackage ./nix/assistant.nix {};
+        wi-bar = nixpkgs.legacyPackages.${system}.callPackage ./nix/bar.nix {};
+      }
+      // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        # Only this optional runner needs the two redistributable CUDA libraries.
+        wi-image-cuda = let
+          cudaPkgs = import nixpkgs {
+            inherit system;
+            config.allowUnfreePredicate = nixpkgs.legacyPackages.${system}._cuda.lib.allowUnfreeCudaPredicate;
+          };
+        in
+          cudaPkgs.callPackage ./nix/wi-image-cuda.nix {};
+      });
     homeManagerModules.default = import ./nix/module.nix;
     checks = each (system: let
       pkgs = nixpkgs.legacyPackages.${system};
       inherit (nixpkgs) lib;
       wi = self.packages.${system}.wi;
+      assistant = self.packages.${system}.wi-assistant;
       # Enough of Home Manager's option tree to evaluate the module without depending on it.
       stub = {
         options = {
@@ -49,9 +61,10 @@
           modules = [./nix/module.nix stub {_module.args = args // {inherit pkgs;};} {programs.workstation-intelligence = settings;}];
         }).config;
       evaluate = evaluateWith {};
-      rail = (lib.evalModules {
-        modules = [./nix/module.nix ./examples/waybar stub {_module.args.pkgs = pkgs;}];
-      }).config;
+      rail =
+        (lib.evalModules {
+          modules = [./nix/module.nix ./examples/waybar stub {_module.args.pkgs = pkgs;}];
+        }).config;
       # The desktop can share a palette without requiring a separate theme setting for each program.
       palette = {
         base00 = "#202020";
@@ -106,6 +119,7 @@
         assistant.enable = true;
         terminal.enable = true;
         terminal.assistant.approval = "auto";
+        terminal.image.presetOptions.fast.label = "Fast draft";
         terminal.enabledQueries = ["docker.*" "!docker.memory"];
       };
       chatConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext chatting.xdg.configFile."wi/config.json".text);
@@ -120,6 +134,15 @@
           }
         ];
       };
+      onDemandTmux = evaluate {
+        terminal.enable = true;
+        terminal.tmux = {
+          enable = true;
+          index = false;
+          allowReads = true;
+        };
+      };
+      onDemandConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext onDemandTmux.xdg.configFile."wi/config.json".text);
       browsing = evaluate {
         terminal = {
           enable = true;
@@ -159,7 +182,7 @@
       # display number only when it's ready, so even a slow builder doesn't need a fixed sleep.
       assistant-ui =
         pkgs.runCommand "wi-assistant-ui" {
-          nativeBuildInputs = [pkgs.xvfb self.packages.${system}.wi-assistant];
+          nativeBuildInputs = [pkgs.xvfb assistant];
           FONTCONFIG_FILE = pkgs.makeFontsConf {fontDirectories = [pkgs.dejavu_fonts];};
         } ''
           export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
@@ -173,6 +196,10 @@
           export WI_ASSISTANT_SELFTEST=1 WI_ASSISTANT_SHOT="$TMPDIR/window.png"
           timeout 120 wi-assistant
           test -s "$WI_ASSISTANT_SHOT"
+          GI_TYPELIB_PATH=${assistant.testEnv.typelibs} PYTHONPATH=${assistant}/lib/workstation-intelligence \
+            ${assistant.testEnv.python.interpreter} -BP -m unittest discover -s ${./tests} -p test_privacy_controls.py
+          GI_TYPELIB_PATH=${assistant.testEnv.typelibs} PYTHONPATH=${self.packages.${system}.wi-ask}/lib/workstation-intelligence \
+            ${assistant.testEnv.python.interpreter} -BP -m unittest discover -s ${./tests} -p test_wi_ask_panel.py
           touch "$out"
         '';
       # The installed binary, outside the checkout, with no display, session bus or runtime directory.
@@ -217,6 +244,7 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? assistant_approval);
       assert builtins.length chatting.home.packages == 2;
       assert chatConfig.assistant_approval == "auto";
+      assert chatConfig.image_runner_options.fast == {label = "Fast draft";};
       assert chatConfig.enabled == ["docker.*" "!docker.memory"];
       assert theme chatting == null;
       assert theme (desktop {terminal.enable = true;}) == null;
@@ -248,6 +276,8 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? tmux_enabled);
       assert (builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).tmux_enabled;
       assert browsing.systemd.user.services.wi-tmux-index.Unit.BindsTo == ["desktop-memory.service"];
+      assert !(onDemandTmux.systemd.user.services ? wi-tmux-index);
+      assert onDemandConfig.tmux_enabled && !onDemandConfig.tmux_index_enabled && onDemandConfig.tmux_allow_reads;
       # The text names a store path, which fromJSON refuses to read with its context.
       assert chatConfig.chat_open
       == ["${chatting.programs.workstation-intelligence.assistant.package}/bin/wi-assistant" "--session" "{id}"];

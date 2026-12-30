@@ -362,7 +362,9 @@ class FakeEngine:
         return "ComfyUI is running."
 
     def presets(self):
-        return {"names": ["fast", "quality", "sketch"], "default": "fast", "strength": {"fast": 0.75, "quality": 0.8, "sketch": None}}
+        return {"names": ["fast", "quality", "sketch"], "default": "fast",
+                "labels": {"fast": "FLUX.1 Schnell · Fast", "quality": "FLUX.1 Dev · Quality"},
+                "strength": {"fast": 0.75, "quality": 0.8, "sketch": None}}
 
     def approval(self):
         return self.mode

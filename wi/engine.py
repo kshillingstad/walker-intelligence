@@ -1,8 +1,8 @@
-"""The assistant's engine: a private, local-only opencode server owned by wi, and a small client for it.
+"""The assistant's engine: a private opencode server owned by wi, and a small client for it.
 
 The server gets its own HOME and XDG directories under `engine_home`, so it can never read the providers or logins of
-the user's own opencode, and a generated configuration that enables only the local Ollama provider. Before it is
-reported ready its provider list is read back and anything other than the local provider stops it again. The password
+the user's own opencode. Its only providers are local Ollama and explicitly configured loopback forwards.
+The full provider list is checked at startup. Each host conversation needs an explicit grant. The password
 is chosen here and handed over in the environment: it is never on a command line, in a log or in any output.
 
 Measured on opencode 2.5.1: Ollama ignores `max_completion_tokens`, so the model sets maxTokensField (one thinking turn
@@ -35,7 +35,7 @@ import threading
 import time
 import urllib.parse
 
-from wi import agent, asks, config, mcp, work
+from wi import agent, asks, config, hosts, mcp, work
 from wi.render import clean
 from wi.result import UNAVAILABLE, USAGE, WiError
 
@@ -44,7 +44,6 @@ AGENTS, KINDS = ("assistant", "errand"), ("chat", "errand")
 SESSION = re.compile(r"ses[A-Za-z0-9._-]{1,80}")
 MESSAGE = re.compile(r"msg[A-Za-z0-9._-]{1,80}")
 REQUEST = re.compile(r"per[A-Za-z0-9._-]{1,80}")
-LISTENING = re.compile(r"server listening on http://127\.0\.0\.1:(\d{1,5})\b")
 START_WAIT, READY_WAIT, STOP_WAIT, MCP_WAIT, TIMEOUT, STREAM_IDLE, RETRIES = 20, 20, 3.0, 5, 10, 45, 5
 REPLY_LIMIT, LINE_LIMIT = 64 * 1024 * 1024, 16 * 1024 * 1024
 TEXT_LIMIT, TITLE, PREVIEW, OWN_INSTRUCTIONS, LABEL = 8000, 60, 160, 4000, 40
@@ -57,6 +56,9 @@ DENIED = ("read", "edit", "webfetch", "websearch", "subagent", "execute", "searc
 LOCAL_PROBES = ("ollama", "lmstudio", "vllm")
 # What an errand may read: where things are, not what the user saw or what the system holds.
 ERRAND_READS = ("projects", "desk_list", "calc")
+# OpenCode fixes tool permissions at startup. Reject stale grants after an
+# upgrade or a change to the user's read policy.
+PERMISSION_VERSION = 2
 # The server runs with private directories; wi's own tools need the real session back to find the config and the compositor.
 SESSION_ENV = ("XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "WI_CONFIG")
 KEPT_ENV = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -76,6 +78,7 @@ UNCHECKED, CHECK_WAIT, ARGS_BYTES = "Could not check.", 90, 16384
 HINT = "Run: wi engine start"
 WORK_TOOL, EXTRA_LIMIT = "wi_work", 16000
 WORK_RAN = re.compile(r"Ran on [^\n]{1,60} \((?:this device|REMOTE: left this device)\) in [\d.]+ s")
+SAVED_IMAGE = re.compile(r"Saved (/[^\n]{1,4000}\.png)(?: \(too large to show inline\))?")
 # The watcher that tells the bar a conversation stopped working: its longest life, how long a conversation may take to
 # show as working, and how often it looks for itself beside listening to the event stream.
 WATCH_LIMIT, WATCH_GRACE, WATCH_STEP = 1800, 5, 5
@@ -108,19 +111,36 @@ def configured(cfg):
             for n, name in enumerate(cfg["engine_models"])]
 
 
+def route(model):
+    """OpenCode keys models by provider and id. :local prevents Ollama following a cloud alias on the host."""
+    forwarded_ollama = model.get("host") and model.get("backend", "ollama") == "ollama"
+    return model.get("provider", PROVIDER), model["id"] + (":local" if forwarded_ollama else "")
+
+
+def approved(model, confirmed_host):
+    """The caller must identify the exact host, tag and port the user chose for this conversation."""
+    expected = (model["name"], model["port"]) if model.get("host") else None
+    if expected != confirmed_host:
+        raise WiError("host_confirmation", "The conversation needs a matching model connection.",
+                      "Open it in the assistant and confirm the host or choose an on-device model.", UNAVAILABLE)
+
+
 def models(cfg):
-    """configured() with "available": the model is installed in the local Ollama. Nothing is ever pulled from here."""
+    """Installed models by endpoint. Never pull one or substitute another host."""
     have = set()
     with contextlib.suppress(OSError, AttributeError, TypeError):
         if cfg["ollama_port"]:
             _, tags = agent.call("GET", f"http://{HOST}:{cfg['ollama_port']}/api/tags", timeout=5)
-            have = {agent.known(m.get("name", "")) for m in tags.get("models", []) if isinstance(m, dict)}
-    return [{**m, "available": agent.known(m["name"]) in have} for m in configured(cfg)]
+            have = {agent.known(m["name"]) for m in tags.get("models", []) if isinstance(m, dict)
+                    and isinstance(m.get("name"), str) and not (m.get("remote_host") or m.get("remote_model"))}
+    return [{**m, "available": agent.known(m["name"]) in have} for m in configured(cfg)] + hosts.models(cfg)
 
 
 def choose(cfg, name=None):
     """The configured model with this name (default: the first). Anything else is a typed error that lists the choices."""
     listed = configured(cfg)
+    if name is not None:
+        listed += hosts.configured(cfg)
     if found := next((m for m in listed if name in (None, m["name"])), None):
         return found
     if not listed:
@@ -131,7 +151,10 @@ def choose(cfg, name=None):
 def named(cfg, raw):
     """{"model", "model_label"} for opencode's {"id", "providerID"}: the configured name it is the copy of, else its own id."""
     ident = raw.get("id") if isinstance(raw, dict) and isinstance(raw.get("id"), str) else ""
-    found = next((m for m in configured(cfg) if m["id"] == ident), None)
+    provider = raw.get("providerID", PROVIDER) if isinstance(raw, dict) else PROVIDER
+    found = next((m for m in configured(cfg) + hosts.configured(cfg) if route(m) == (provider, ident)), None)
+    if not found and provider != PROVIDER:
+        return {"model": "unavailable@" + clean(ident, True)[:128], "model_label": "Host unavailable"}
     return {"model": found["name"] if found else clean(ident, True)[:128], "model_label": found["label"] if found else clean(ident, True)[:LABEL]}
 
 
@@ -187,7 +210,7 @@ def read_state(folder):
     ok = (isinstance(data, dict) and data.get("host") == HOST and type(data.get("port")) is int and 0 < data["port"] < 65536
           and isinstance(data.get("password"), str) and data["password"] and type(data.get("pid")) is int and data["pid"] > 1
           and type(data.get("pid_start")) is int)
-    return {k: data[k] for k in ("host", "port", "password", "pid", "pid_start")} if ok else None
+    return {k: data.get(k) for k in ("host", "port", "password", "pid", "pid_start", "permission_version")} if ok else None
 
 
 def forget(folder):
@@ -216,8 +239,10 @@ def instructions(cfg, browser=True, *, rules=(), errand=False):
     text = "\n".join(line for line in text.splitlines() if line.partition(":")[0] not in denied)
     if errand:
         text = "Run this desktop errand unattended. Use only the listed tools. If you cannot do it, say why and stop.\n\n" + text
-    # One of two rules about the web: the browser tools when they are offered, else "you cannot read web pages".
+    # An errand has no way to request web access, even via the desktop.
     text = re.sub(r"(?m)^- You cannot read web pages\..*\n" if cfg["browser_enabled"] and browser and not errand else r"(?m)^- Browser: .*\n", "", text)
+    if errand:
+        text = re.sub(r"(?m)^- You cannot read web pages\..*", "- You cannot read web pages. To open one, ask the user to start a chat.", text)
     if errand or not cfg.get("tmux_enabled"):
         text = re.sub(r"(?m)^- Tmux: .*\n", "", text)
     names = ", ".join(cfg["desk_monitors"])
@@ -236,25 +261,29 @@ def rule(action, effect):
     return {"action": action, "resource": "*", "effect": effect}
 
 
+def permission_profile(cfg):
+    return [PERMISSION_VERSION, cfg["browser_enabled"], cfg["tmux_enabled"],
+            cfg["tmux_index_enabled"], cfg["tmux_allow_reads"]]
+
+
 def permissions(writes, reads=None):
-    """Deny the built-ins, allow wi's read-only tools (all, or only `reads`); `writes` says what the two tools that
-    change something get."""
+    """A read-only tool can still disclose private history. Unattended agents have a smaller allowlist."""
+    def read_effect(tool):
+        if reads is not None and tool not in reads:
+            return "deny"
+        return "ask" if tool == "memory_search" else "allow"
     return ([rule(a, "deny") for a in DENIED]
-            + [rule("wi_" + t, "allow" if reads is None or t in reads else "deny") for t in mcp.READ_ONLY]
+            + [rule("wi_" + t, read_effect(t)) for t in mcp.READ_ONLY]
             + [rule("wi_" + t, writes.get(t, "deny")) for t in mcp.TOOLS if t not in mcp.READ_ONLY])
 
 
 def browser_rules(act):
-    """The browser tools by class (see wi.browser): reading and loading an address are allowed, typing and pressing get
-    `act`. The wildcard comes first: the last matching rule wins, and a tool with no rule would run unasked.
-
-    No `act` is the unattended errand: every browser tool is denied. Nobody approves anything for it, and a page it
-    opened could tell it to read the user's logged-in tabs and carry them off in an address (as with ERRAND_READS)."""
+    """Every interaction needs a chat decision, including listing tabs. Unknown tools and all errands are denied."""
     from wi import browser
-    if not act:
-        return [rule("browser_*", "deny")]
-    return ([rule("browser_*", "deny")] + [rule("browser_" + t, "allow") for t in browser.READ + browser.NAVIGATE]
-            + [rule("browser_" + t, act) for t in browser.ACT])
+    rules = [rule("browser_*", "deny")]
+    if act == "ask":
+        rules.extend(rule("browser_" + t, "ask") for t in browser.READ + browser.NAVIGATE + browser.ACT)
+    return rules
 
 
 def browser_entry(env):
@@ -272,7 +301,7 @@ def mcp_entry(env):
             "XDG_STATE_HOME": env.get("XDG_STATE_HOME") or os.path.join(home, ".local", "state"),
             "XDG_CACHE_HOME": env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")} if home else {}
     real.update({k: env[k] for k in SESSION_ENV if env.get(k)})
-    return {**entry, "environment": {**entry.get("environment", {}), **real}}
+    return {**entry, "environment": {**entry.get("environment", {}), **real, "WI_CHAT_MCP": "1"}}
 
 
 def opencode_config(cfg, env):
@@ -287,25 +316,28 @@ def opencode_config(cfg, env):
 
     def an_agent(description, writes, *, errand=False):
         rules = permissions(writes, ERRAND_READS if errand else None)
+        # OpenCode can gate a tool by name, not by the arguments it receives.
+        # An unattended errand gets a separate tool that cannot open a URL.
+        rules.append(rule("wi_desk_arrange", "allow" if errand else "deny"))
         if cfg["browser_enabled"]:
             rules += browser_rules(None if errand else "ask")
         if cfg.get("tmux_enabled"):
             from wi import tmux_mcp
             rules.append(rule("tmux_*", "deny"))
             if not errand:
-                rules.extend(rule("tmux_" + key, "allow" if tool.read_only else "ask")
-                             for key, tool in tmux_mcp.TOOLS.items())
+                rules.extend(rule("tmux_" + key, "allow" if tool.read_only and cfg["tmux_allow_reads"] else "ask")
+                             for key, tool in tmux_mcp.TOOLS.items() if key != "search" or cfg["tmux_index_enabled"])
         return {"model": pinned, "system": instructions(cfg, errand=errand, rules=rules),
                 "description": description, "mode": "primary", "permissions": rules}
-    # The browser tools reach the user's logged-in sites. They exist only in this engine, whose one provider is the
-    # local model (require_local): a hand-off to any remote model must never carry this server or these rules.
+    # Work handoffs must never carry these servers. A private chat uses the same rules as an on-device chat
+    # only when its model was explicitly configured for tools.
     servers = {"wi": mcp_entry(env), **({"browser": browser_entry(env)} if cfg["browser_enabled"] else {})}
     if cfg.get("tmux_enabled"):
         entry = mcp_entry(env)
         servers["tmux"] = {**entry, "command": entry["command"][:-1] + ["tmux", "mcp"]}
-    return {"$schema": "https://opencode.ai/config.json", "model": pinned, "default_agent": "assistant",
+    result = {"$schema": "https://opencode.ai/config.json", "model": pinned, "default_agent": "assistant",
             "update": "disable", "share": "disabled", "snapshots": False, "lsp": False, "formatter": False,
-            # Both spellings of "only this provider": the list is what older builds read, the policies what 2.5 enforces.
+            # Both provider allowlists are needed. OpenCode 2.5 enforces the policies.
             "enabled_providers": [PROVIDER],
             "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
                          {"action": "provider.use", "resource": PROVIDER, "effect": "allow"}],
@@ -317,11 +349,25 @@ def opencode_config(cfg, env):
                                      "models": {name: model(name) for name in names}}},
             # Work is asked about every time, so the owner sees the task, the paths and where it would run; an errand never gets it.
             "agents": {"assistant": an_agent("The local assistant", {"desk_act": "ask", "image": "ask", "work": "ask"}),
-                       # Nobody is there to approve an errand: it may arrange the desktop, and never starts an image.
-                       # It opens pages unasked, so it reads neither memory nor the system: nothing to carry out in a URL.
-                       "errand": an_agent("The local assistant, unattended", {"desk_act": "allow", "image": "deny"}, errand=True),
+                       "errand": an_agent("The local assistant, unattended", {}, errand=True),
                        "title": {"disabled": True}},
             "mcp": {"servers": servers}}
+    for item in hosts.configured(cfg):
+        provider, ident = route(item)
+        if provider not in result["providers"]:
+            result["enabled_providers"].append(provider)
+            result["policies"].append({"action": "provider.use", "resource": provider, "effect": "allow"})
+            result["providers"][provider] = {"name": item["host_label"], "package": "aisdk:@ai-sdk/openai-compatible",
+                                             "settings": {"baseURL": f"http://{HOST}:{item['port']}/v1"}, "models": {}}
+        spec = model(ident)
+        # Leave thinking to the host. Some chat models reject even a default reasoning effort.
+        spec["body"].pop("reasoning_effort")
+        result["providers"][provider]["models"][ident] = spec
+        if not item["tools"]:
+            result["agents"]["chat-only"] = {"mode": "primary", "description": "Chat without tools",
+                                             "system": "Answer from the conversation. You cannot use tools or inspect the device.",
+                                             "permissions": [rule("*", "deny")]}
+    return result
 
 
 def server_env(cfg, env, password):
@@ -378,16 +424,16 @@ def providers(svc):
     return [name for name, _ in offered(svc) or []]
 
 
-def require_local(svc, port):
-    """Refuse a server that offers anything but the local provider at the local address, or that holds a login."""
+def require_local(svc, port, private=None):
+    """Pin the exact loopback addresses. A saved provider login or any extra provider blocks startup."""
+    expected = {PROVIDER: f"http://{HOST}:{port}/v1"}
+    expected.update({hosts.provider(key, host): f"http://{HOST}:{host['port']}/v1" for key, host in (private or {}).items()})
     listed = offered(svc)
     status, reply = call(svc, "GET", "/api/credential")
-    if listed == [(PROVIDER, f"http://{HOST}:{port}/v1")] and not (status == 200 and data_of(reply)):
+    if listed and sorted(listed) == sorted(expected.items()) and status == 200 and isinstance(reply, dict) and reply.get("data") == []:
         return
-    extra = ", ".join(clean(name, True)[:40] for name, _ in listed or [] if name != PROVIDER)
-    what = extra or ("a stored login" if [n for n, _ in listed or []] == [PROVIDER] and status == 200 and data_of(reply) else "another address for the local model")
-    raise WiError("engine_not_local", f"The engine was stopped: it offered more than the local model ({what}).",
-                  "Nothing was sent. Check the opencode version and engine_home.", UNAVAILABLE)
+    raise WiError("engine_not_local", "The engine's providers, addresses or credentials differ from the approved configuration.",
+                  "Nothing was sent. Check the configuration and restart the engine.", UNAVAILABLE)
 
 
 # ---- lifecycle
@@ -438,48 +484,73 @@ def wait_for(check, seconds, proc=None, step=0.05):
     return check()
 
 
+def listening_port(pid):
+    """Find the server's kernel-selected port without capturing process output.
+
+    Linux lists TCP sockets by network namespace. Only trust a loopback
+    listener whose inode also appears among this process's open files.
+    """
+    base = Path("/proc") / str(pid)
+    loopback = f"{int.from_bytes(socket.inet_aton(HOST), sys.byteorder):08X}"
+    sockets, ports = set(), set()
+    try:
+        for fd in (base / "fd").iterdir():
+            with contextlib.suppress(FileNotFoundError):  # a descriptor closed during the scan
+                target = os.readlink(fd)
+                if target.startswith("socket:["):
+                    sockets.add(target.removeprefix("socket:[").removesuffix("]"))
+        if sockets:
+            with (base / "net/tcp").open() as table:
+                for line in table:
+                    fields = line.split()
+                    if len(fields) >= 10 and fields[3] == "0A" and fields[9] in sockets:  # TCP_LISTEN
+                        address, _, port = fields[1].partition(":")
+                        if address != loopback:
+                            return None
+                        ports.add(int(port, 16))
+    except (OSError, ValueError):
+        return None
+    return ports.pop() if len(ports) == 1 else None
+
+
 def start(cfg, env, folder):
     ready = agent.available(env)
     if ready["state"] != "ready":
         raise WiError("engine_unavailable", ready["detail"], agent.HINT if ready["state"] == "unconfigured" else "", UNAVAILABLE)
-    agent.ensure_model(cfg, choose(cfg)["name"])
+    # A laptop can reach its home server even if its local model is temporarily unavailable.
+    # The local default remains pinned and is checked on selection, including for launcher asks.
+    if not cfg.get("engine_hosts"):
+        agent.ensure_model(cfg, choose(cfg)["name"])
     dirs = prepare(cfg)
     write_private(dirs["base"] / "opencode.json", json.dumps(opencode_config(cfg, env), indent=2) + "\n")
-    password, log = secrets.token_urlsafe(32), dirs["base"] / "serve.log"
-    fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    password = secrets.token_urlsafe(32)
     try:
-        proc = subprocess.Popen(["opencode", "serve", "--hostname", HOST, "--port", "0"], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd,
-                                cwd=dirs["work"], env=server_env(cfg, env, password), start_new_session=True)
+        proc = subprocess.Popen(["opencode", "serve", "--hostname", HOST, "--port", "0"], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=dirs["work"],
+                                env=server_env(cfg, env, password), start_new_session=True)
     except OSError as e:
         raise WiError("engine_unavailable", f"opencode could not start: {clean(e.strerror or e, True)}.", "", UNAVAILABLE) from None
-    finally:
-        os.close(fd)
     _children[proc.pid] = proc
     stat_ = wait_for(lambda: asks.proc_stat(proc.pid), 2, proc)
-    state = {"host": HOST, "port": 0, "password": password, "pid": proc.pid, "pid_start": stat_[1] if stat_ else 0}
+    state = {"host": HOST, "port": 0, "password": password, "pid": proc.pid, "pid_start": stat_[1] if stat_ else 0,
+             "permission_version": permission_profile(cfg)}
 
     def fail(error):
         end(state["pid"], state["pid_start"])
         forget(folder)
         return error
 
-    def listening():
-        with contextlib.suppress(OSError):
-            if m := LISTENING.search(log.read_text(errors="replace")[:65536]):
-                return int(m[1])
-    port = wait_for(listening, START_WAIT, proc)
+    port = wait_for(lambda: listening_port(proc.pid), START_WAIT, proc)
     if not stat_ or not port:
-        raise fail(WiError("engine_unavailable", "opencode did not start its server.", f"See {log}.", UNAVAILABLE))
+        raise fail(WiError("engine_unavailable", "Could not identify the opencode server's local port.",
+                           "Check that opencode can start and its sockets are visible in /proc.", UNAVAILABLE))
     state["port"] = port
-    with contextlib.suppress(OSError):                  # a build that prints its password anyway: not kept in the log
-        if "password" in log.read_text(errors="replace")[:65536].lower():
-            os.truncate(log, 0)
     write_private(folder / "engine.json", json.dumps(state) + "\n")
     try:
         # The first answers are an empty list while the location boots; the check below runs on the settled list.
         if not wait_for(lambda: PROVIDER in providers(state) or None, READY_WAIT, proc, 0.1):
-            raise WiError("engine_unavailable", "The engine started without the local model.", f"See {log}.", UNAVAILABLE)
-        require_local(state, cfg["ollama_port"])
+            raise WiError("engine_unavailable", "The engine started without the local model.", "Check wi engine models.", UNAVAILABLE)
+        require_local(state, cfg["ollama_port"], cfg.get("engine_hosts"))
     except WiError as e:
         raise fail(e) from None
     with contextlib.suppress(WiError):
@@ -496,8 +567,11 @@ def ensure(env=None):
     with locked(folder):
         if state := read_state(folder):
             if ours(state):
+                if state["permission_version"] != permission_profile(cfg):
+                    raise WiError("engine_outdated", "The engine needs new privacy rules. Run wi engine stop, then reopen the assistant.",
+                                  "Wait for any active tasks to finish first.", UNAVAILABLE)
                 try:
-                    require_local(state, cfg["ollama_port"])
+                    require_local(state, cfg["ollama_port"], cfg.get("engine_hosts"))
                 except WiError:
                     end(state["pid"], state["pid_start"])
                     forget(folder)
@@ -537,7 +611,7 @@ def status(env=None):
     if running:
         out.update(port=state["port"], pid=state["pid"], providers=providers(state))
         with contextlib.suppress(WiError):             # started before the list was edited: it serves the old one until stopped
-            out["restart"] = Client(public(state), cfg).served() != {m["id"] for m in listed}
+            out["restart"] = state["permission_version"] != permission_profile(cfg) or Client(public(state), cfg).served() != {route(m) for m in listed}
     return out
 
 
@@ -588,6 +662,27 @@ def work_report(text, cfg, env=None):
     return {"ran": head if WORK_RAN.fullmatch(head) else "", "files": files,
             "steps": [clean(s[2:], True)[:work.STEP_LIMIT] for s in steps.split("\n\n", 1)[0].split("\n") if s.startswith("- ")][:12] if stepped else [],
             "folder": os.path.join(root, os.path.relpath(files[0], root).split(os.sep)[0]) if files and os.sep in os.path.relpath(files[0], root) else ""}
+
+
+def saved_picture(text, cfg):
+    """Only wi_image's own PNG output can stand in for an omitted inline picture. Both image backends write
+    directly into image_dir. Never follow a link or open another directory named by a tool result."""
+    match = SAVED_IMAGE.fullmatch(text.partition("\n")[0])
+    folder = os.path.normpath(os.path.expanduser(cfg["image_dir"]))
+    if not match or not match[1].isprintable() or os.path.dirname(match[1]) != folder:
+        return ""
+    path = os.path.join(os.path.realpath(folder), os.path.basename(match[1]))
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and info.st_size <= IMAGE_BYTES and sniff(os.read(fd, 16)) == "image/png":
+                return path
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def connect(env=None):
@@ -773,35 +868,72 @@ class Client:
         """A window can stay connected while the pause marker or its configured path changes."""
         config.refuse_if_paused(config.load(self.env) if self.env is not None else self.cfg)
 
+    @contextlib.contextmanager
+    def _routing(self):
+        """OpenCode chooses the provider from the session, not the prompt. Serialize changes and dispatch
+        across WI clients using the private engine directory, including when the CLI and app run together."""
+        if not self.cfg.get("engine_hosts"):
+            yield
+            return
+        fd = os.open(self.cfg["engine_home"], os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
     def served(self):
-        """The model ids the running server was started with."""
-        return {m.get("id") for m in data_of(self.call("GET", "/api/model")) if isinstance(m, dict) and m.get("providerID") == PROVIDER}
+        """The provider and model pairs the running server was started with."""
+        return {(m.get("providerID"), m.get("id")) for m in data_of(self.call("GET", "/api/model")) if isinstance(m, dict)}
 
     def models(self):
-        """[{"name", "id", "label", "default", "available", "note"}], the default first. Available: installed in the local
-        Ollama and known to this server; otherwise `note` says which is missing."""
+        """Offer only installed models that the running server knows at this exact endpoint."""
         served = self.served()
-        return [{**m, "available": m["available"] and m["id"] in served,
-                 "note": "" if m["available"] and m["id"] in served else "restart the engine" if m["available"] else "not installed"}
+        return [{**m, "available": m["available"] and route(m) in served,
+                 "note": ("" if route(m) in served else "restart the engine") if m["available"] else m.get("note") or "not installed"}
                 for m in models(self.cfg)]
 
-    def use(self, name=None):
-        """The id of a configured model, its large-context copy made when missing. A model that is not installed, or that
-        was added to the list after this server started (it would run without its settings), is a typed error."""
+    def _verify_host(self, chosen, confirmed_host):
+        approved(chosen, confirmed_host)
+        if chosen.get("host"):
+            # The app can outlive a configuration switch. Never reuse an old connection for a changed endpoint.
+            if self.env is not None and chosen not in hosts.configured(config.load(self.env)):
+                raise WiError("engine_stale", "The host configuration changed. Reopen the assistant.", "", UNAVAILABLE)
+            require_local(self.svc, self.cfg["ollama_port"], self.cfg["engine_hosts"])
+            if not hosts.reachable(chosen):
+                raise WiError("host_offline", f"{chosen['label']} is unavailable.", "Check the private connection or choose a local model.", UNAVAILABLE)
+
+    def use(self, name=None, confirmed_host=None):
+        """Only the on-device Ollama may create a context copy. A host receives inference requests only."""
         self._refuse_if_paused()
         chosen = choose(self.cfg, name)
-        if chosen["id"] not in self.served():
+        self._verify_host(chosen, confirmed_host)
+        if route(chosen) not in self.served():
             raise WiError("engine_stale", f"The engine was started before {chosen['label']} was one of its models.", "Run: wi engine stop", UNAVAILABLE)
-        return agent.ensure_model(self.cfg, chosen["name"])
+        if not chosen.get("host"):
+            agent.ensure_model(self.cfg, chosen["name"])
+        return chosen
 
-    def switch_model(self, ident, name):
-        """Change a conversation's model from its next message on. Returns {"model", "model_label"}; read back, and only
-        ever the local provider."""
-        chosen = self.use(name)
-        self.call("POST", f"/api/session/{session_id(ident)}/model", {"model": {"id": chosen, "providerID": PROVIDER}})
+    def switch_model(self, ident, name, *, confirmed_host=None):
+        """Pin both the provider and the tool policy, then verify what the engine actually selected."""
+        chosen = self.use(name, confirmed_host)
+        with self._routing():
+            return self._switch(ident, chosen)
+
+    def _switch(self, ident, chosen):
+        provider, model_id = route(chosen)
+        before = self.get(ident)
+        if before["running"]:
+            raise bad("Wait for this conversation to finish before switching models.")
+        if chosen.get("host") and before["kind"] == "errand":
+            raise bad("Unattended errands stay on this device.")
+        desired = "errand" if before["kind"] == "errand" else "assistant" if chosen.get("tools", True) else "chat-only"
+        if before["agent"] != desired:
+            self.call("POST", f"/api/session/{ident}/agent", {"agent": desired})
+        self.call("POST", f"/api/session/{ident}/model", {"model": {"id": model_id, "providerID": provider}})
         now = self.get(ident)
-        if now["provider"] != PROVIDER or now["model_id"] != chosen:
-            raise WiError("engine_failed", "The engine did not change the model.", "Restart it if the model list was edited: wi engine stop")
+        if (now["provider"], now["model_id"], now["agent"]) != (provider, model_id, desired):
+            raise WiError("engine_failed", "The engine did not select the requested model and tools.", "Restart it if the model list was edited: wi engine stop")
         return {"model": now["model"], "model_label": now["model_label"]}
 
     # -- conversations
@@ -858,32 +990,38 @@ class Client:
         pinned = raw.get("model") if isinstance(raw.get("model"), dict) else {}
         return {**self.session(raw, self.running()), "provider": pinned.get("providerID"), "model_id": pinned.get("id"), "agent": raw.get("agent")}
 
-    def create(self, text, agent="assistant", directory=None, kind="chat", model=None):
+    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, confirmed_host=None):
         """A new conversation titled from `text` (nothing is sent yet) on `model`, a configured name (default: the
         first). Returns it as sessions() lists it.
 
-        It is read back and deleted again unless it really is on the local provider and the chosen model."""
+        It is read back and deleted again unless its endpoint, model and tool policy match."""
         if agent not in AGENTS or kind not in KINDS:
             raise bad("Unknown agent or kind.")
-        chosen = self.use(model)
+        chosen = self.use(model, confirmed_host)
+        if chosen.get("host") and (agent != "assistant" or kind != "chat"):
+            raise bad("Unattended errands stay on this device.")
+        provider, model_id = route(chosen)
+        if not chosen.get("tools", True):
+            agent = "chat-only"
         directory = directory or str(layout(self.cfg)["work"])
         if not (os.path.isabs(directory) and os.path.isdir(directory)):
             raise bad("There is no such folder to work in.")
-        reply = self.call("POST", "/api/session", {"agent": agent, "model": {"id": chosen, "providerID": PROVIDER},
+        reply = self.call("POST", "/api/session", {"agent": agent, "model": {"id": model_id, "providerID": provider},
                                                    "location": {"directory": directory}, "title": title_of(text), "metadata": {"kind": kind}})
         ident = data_of(reply, dict).get("id")
         if not (isinstance(ident, str) and SESSION.fullmatch(ident)):
             raise WiError("engine_failed", "The engine did not create a conversation.")
         try:
             made = self.get(ident)
-            local = made["provider"] == PROVIDER and made["model_id"] == chosen and made["agent"] == agent
+            verified = (made["provider"], made["model_id"], made["agent"]) == (provider, model_id, agent)
         except WiError:
-            local = False
-        if not local:
+            verified = False
+        if not verified:
             with contextlib.suppress(WiError):
                 self.call("DELETE", f"/api/session/{ident}")
-            raise WiError("engine_not_local", "The conversation was discarded: it was not on the local model.", "Nothing was sent.", UNAVAILABLE)
-        self.wait_for_tools(directory)
+            raise WiError("engine_not_local", "The conversation was discarded: its model or tools did not match.", "Nothing was sent.", UNAVAILABLE)
+        if agent != "chat-only":
+            self.wait_for_tools(directory)
         return {k: made[k] for k in ("id", "title", "updated", "preview", "running", "directory", "kind", "model", "model_label")}
 
     def wait_for_tools(self, directory):
@@ -897,19 +1035,35 @@ class Client:
                 return need <= settled or None
         return bool(wait_for(connected, MCP_WAIT, step=0.1))
 
-    def _prepare_turn(self, ident):
+    def _destination(self, ident, confirmed_host):
+        """Read back the actual session. Never guess a provider from a model tag or retry on another machine."""
+        current = self.get(ident)
+        selected = (current["provider"], current["model_id"])
+        found = next((m for m in configured(self.cfg) + hosts.configured(self.cfg) if route(m) == selected), None)
+        if not found or (found.get("host") and current["kind"] == "errand"):
+            raise WiError("engine_stale", "This conversation's model is no longer configured.", "Select a model in the assistant.", UNAVAILABLE)
+        expected = "errand" if current["kind"] == "errand" else "assistant" if found.get("tools", True) else "chat-only"
+        if current["agent"] != expected:
+            raise WiError("engine_stale", "The conversation's tools differ from the configured model.", "Select a model again.", UNAVAILABLE)
+        self._verify_host(found, confirmed_host)
+        return found
+
+    def _prepare_turn(self, ident, confirmed_host):
         self._refuse_if_paused()
-        on = self.get(ident)["model_id"]                # its large-context copy is made again when it was removed
-        if found := next((m for m in configured(self.cfg) if m["id"] == on), None):
+        found = self._destination(ident, confirmed_host)
+        if not found.get("host"):
             agent.ensure_model(self.cfg, found["name"])
 
-    def _prompt(self, ident, body):
-        self._refuse_if_paused()                        # model setup or reading attachments may have taken a while
-        reply = self.call("POST", f"/api/session/{session_id(ident)}/prompt", body, timeout=60)
+    def _prompt(self, ident, body, confirmed_host):
+        with self._routing():
+            self._refuse_if_paused()
+            if self.cfg.get("engine_hosts"):
+                self._destination(ident, confirmed_host)    # attachments and setup may have taken a while
+            reply = self.call("POST", f"/api/session/{session_id(ident)}/prompt", body, timeout=60)
         self.announce(ident)
         return str(data_of(reply, dict).get("id") or "")
 
-    def send(self, ident, text, files=(), extra=""):
+    def send(self, ident, text, files=(), extra="", *, confirmed_host=None):
         """Send the user's words, with pictures they chose. Returns the message id at once; the answer arrives as events.
         `extra` is what the app adds after the words in its own fixed form (attached documents): bounded apart from them."""
         if not isinstance(text, str) or not (text := text.strip()):
@@ -918,7 +1072,7 @@ class Client:
             raise bad(f"The text is longer than {TEXT_LIMIT} characters.")
         if len(files := list(files)) > MAX_FILES:
             raise bad(f"At most {MAX_FILES} pictures can be attached.")
-        self._prepare_turn(ident)
+        self._prepare_turn(ident, confirmed_host)
         if not isinstance(extra, str) or len(extra) > EXTRA_LIMIT:
             raise bad("What is attached is too long to send as text.")
         body = {"text": text + extra}
@@ -927,7 +1081,7 @@ class Client:
             body["files"] = [{"uri": f"data:{kind};base64,{base64.b64encode(raw).decode()}", "name": label} for raw, kind, label in read]
             kept = [self.keep(ident, raw, kind) for raw, kind, _ in read]
             body["text"] += "\n" + "".join(f"\n[attached picture: {path}]" for path in kept)
-        return self._prompt(ident, body)
+        return self._prompt(ident, body, confirmed_host)
 
     def keep(self, ident, raw, kind):
         """Keep the reference privately. A missing path would leave the model guessing, so fail before sending."""
@@ -952,7 +1106,7 @@ class Client:
 
     # -- pictures made directly
 
-    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None, seed=None, cancel=None):
+    def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None, seed=None, cancel=None, *, confirmed_host=None):
         """Make a picture from the user's exact words, without the model, and keep it in the conversation: the request and
         the picture become a message of the user's (waiting in the conversation's inbox until its next turn, which
         delivers it first), so it is in the history and the model sees it later. Then, unless `check` is False (default:
@@ -964,6 +1118,8 @@ class Client:
         from wi import direct_activity, image
         progress = progress or (lambda text: None)
         session_id(ident)
+        if self.cfg.get("engine_hosts") or confirmed_host:
+            self._destination(ident, confirmed_host)
         with direct_activity.track(ident, self.env):
             made = image.generate(prompt, preset, size, seed, env=self.env, progress=progress, ref=ref, strength=strength, cancel=cancel)
             self.record(ident, made, ref)
@@ -971,7 +1127,7 @@ class Client:
             if self.cfg["image_check"] if check is None else check:
                 progress("Checking the picture…")
                 try:
-                    out["check"] = self.check(ident, prompt)
+                    out["check"] = self.check(ident, prompt, confirmed_host=confirmed_host)
                 except WiError as e:
                     if e.code != "paused":
                         raise
@@ -990,11 +1146,11 @@ class Client:
                 "resume": False, "metadata": {"wi": {"kind": "image", **about}}}
         self.call("POST", f"/api/session/{session_id(ident)}/prompt", body, timeout=60)
 
-    def check(self, ident, prompt, wait=CHECK_WAIT):
+    def check(self, ident, prompt, wait=CHECK_WAIT, *, confirmed_host=None):
         """One real turn: the queued picture is delivered with the question. {"verdict", "reason"}; never retried, and a
         model that asks to use a tool instead, fails or takes too long leaves the picture unchecked."""
-        self._prepare_turn(ident)
-        asked = self._prompt(ident, {"text": CHECK.format(prompt=prompt)[:TEXT_LIMIT], "metadata": {"wi": {"kind": "check"}}})
+        self._prepare_turn(ident, confirmed_host)
+        asked = self._prompt(ident, {"text": CHECK.format(prompt=prompt)[:TEXT_LIMIT], "metadata": {"wi": {"kind": "check"}}}, confirmed_host)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             time.sleep(0.3)
@@ -1071,8 +1227,8 @@ class Client:
                "message": source.get("messageID") if isinstance(source.get("messageID"), str) else ""}
         if raw.get("action") == WORK_TOOL:                  # the whole request for the card: what would run, on what, and where
             req = work.request(given, self.cfg)
-            out["work"] = {"task": shown(req["task"], work.TASK_LIMIT), "directory": clean(req["directory"], True)[:work.PATH_LIMIT],
-                           "files": [clean(f, True)[:work.PATH_LIMIT] for f in req["files"][:work.MAX_FILES]],
+            out["work"] = {"task": clean(req["task"], keep_tabs=True)[:work.TASK_LIMIT], "directory": clean(req["directory"])[:work.PATH_LIMIT],
+                           "files": [clean(f)[:work.PATH_LIMIT] for f in req["files"][:work.MAX_FILES]],
                            "model": clean(req["model"], True)[:128], "label": req["label"], "remote": req["remote"], **work.reach(self.cfg, req["model"], req["remote"])}
         if raw.get("action") == "tmux_build" and self.cfg.get("tmux_enabled"):
             from wi import tmux_mcp
@@ -1086,18 +1242,20 @@ class Client:
                 if isinstance(p, dict) and isinstance(p.get("id"), str) and REQUEST.fullmatch(p["id"])
                 and isinstance(p.get("sessionID"), str) and SESSION.fullmatch(p["sessionID"])]
 
-    def reply_permission(self, ident, request, allow, message=""):
+    def reply_permission(self, ident, request, allow, message="", *, confirmed_host=None):
         """Allow this one call, or refuse it. A refusal with a message lets the model carry on; without one the run stops."""
         if not isinstance(request, str) or not REQUEST.fullmatch(request):
             raise bad("That is not a permission request.")
         if allow is True or message:                      # a plain refusal can still stop the run while paused
             self._refuse_if_paused()
+            if self.cfg.get("engine_hosts") or confirmed_host:
+                self._destination(ident, confirmed_host)
         body = {"decision": "once" if allow is True else "reject"}
         if allow is not True and (message := clean(message, True)[:400]):
             body["message"] = message
         self.call("POST", f"/api/session/{session_id(ident)}/permission/{request}/reply", body)
 
-    def confirm_tmux(self, ident, request, target, connected):
+    def confirm_tmux(self, ident, request, target, connected, *, confirmed_host=None):
         """Authorize a single build approved by the connected chat. Recheck its displayed target."""
         from wi import tmux_mcp
         self._refuse_if_paused()
@@ -1113,14 +1271,14 @@ class Client:
         try:
             if not connected():
                 raise WiError("disconnected", "The tmux connection ended.")
-            self.reply_permission(ident, request, True)
+            self.reply_permission(ident, request, True, confirmed_host=confirmed_host)
         except Exception:
             with contextlib.suppress(OSError):
                 path.unlink()
             raise
         return pending
 
-    def confirm_remote(self, ident, request):
+    def confirm_remote(self, ident, request, *, confirmed_host=None):
         """The owner clicked “Send to remote” on this one request: record that for the tool, then allow the call.
 
         The request is read from the engine again, not taken from the caller, and the record is good for exactly its task,
@@ -1134,10 +1292,12 @@ class Client:
         if not raw or raw.get("action") != WORK_TOOL:
             raise bad("That request is not waiting, or is not a work request.")
         asked = self.permission(raw)
+        if self.cfg.get("engine_hosts") or confirmed_host:
+            self._destination(ident, confirmed_host)
         if asked["work"]["remote"]:
             work.confirm(work.request(raw["metadata"]["input"] if isinstance(raw.get("metadata"), dict) else None, self.cfg), self.env,
                          ident=request, origin={"session": ident, "call": asked["call"], "message": asked["message"]})
-        self.reply_permission(ident, request, True)
+        self.reply_permission(ident, request, True, confirmed_host=confirmed_host)
         return asked
 
     def remote_calls(self, ident):
@@ -1182,13 +1342,22 @@ class Client:
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
         content = state.get("content") if isinstance(state.get("content"), list) else []
         text = "\n".join(c["text"] for c in content if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str))
+        text = WRAPPER.sub("", text)
         status = state.get("status") if state.get("status") in ("completed", "error") else "running"
         out = [{"type": "tool", "id": str(part.get("id") or ""), "name": shown(part.get("name"), 80), "input": summary(state.get("input")),
-                "status": status, "output": shown(WRAPPER.sub("", text), SHOWN_OUTPUT), "error": error_text(state.get("error")) if status == "error" else ""}]
+                "status": status, "output": shown(text, SHOWN_OUTPUT), "error": error_text(state.get("error")) if status == "error" else ""}]
         if part.get("name") == WORK_TOOL:                   # where this step ran: recorded by the run itself as it started
             sent = next((r for r in self.remote_calls(ident) if r["call"] and r["call"] == out[0]["id"]), None)
-            out[0].update(remote=bool(sent), remote_label=sent["label"] if sent else "", **(work_report(WRAPPER.sub("", text), self.cfg, self.env) if status == "completed" else {}))
-        return out + [self.data_uri(ident, c.get("uri"), c.get("name"), "tool", budget) for c in content if isinstance(c, dict) and c.get("type") == "file"]
+            out[0].update(remote=bool(sent), remote_label=sent["label"] if sent else "", **(work_report(text, self.cfg, self.env) if status == "completed" else {}))
+        images = [self.data_uri(ident, c.get("uri"), c.get("name"), "tool", budget) for c in content if isinstance(c, dict) and c.get("type") == "file"]
+        if part.get("name") == "wi_image" and status == "completed" and (saved := saved_picture(text, self.cfg)):
+            if images:
+                images[0]["saved"] = saved
+            elif budget[0] > 0:                       # MCP leaves large PNGs out of the model's context, but we can show them locally.
+                budget[0] -= 1
+                images.append({"type": "image", "path": saved, "saved": saved, "mime": "image/png",
+                               "name": os.path.basename(saved)[:80], "source": "tool", "reason": ""})
+        return out + images
 
     def message(self, ident, raw, budget):
         """One message for rendering, or None for the markers opencode keeps between runs."""

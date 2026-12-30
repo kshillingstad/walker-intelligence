@@ -38,9 +38,13 @@ suggested command that is never run) and opens a two-column Walker menu,
 OpenCode" and "Search the web". `wi launcher rows` and `wi launcher act …`
 serve that menu from an answer stored for ten minutes in
 `$XDG_RUNTIME_DIR/wi/answer.json` (or `$TMPDIR/wi-<uid>/answer.json` without
-a runtime directory). With `auto`, a question the quick path
-cannot answer is labelled by the local model and sent to `wi agent` or to
-`wi open`. The module installs the menu's Lua file only for these two routes,
+a runtime directory). With `auto`, the local model suggests `wi agent` or
+`wi open` for questions the quick path cannot answer. Review the preview and
+choose a destination to send the question. The agent can use network commands
+and OpenCode has its own permissions. While paused, the menu only offers
+**Search the web**. It keeps the temporary menu entry and skips ask history.
+Only selecting the search sends the question to your search provider.
+The module installs the menu's Lua file only for these two routes,
 and its comments list the Walker action bindings the menu needs.
 
 - **Reachable by default: no.** The default route is `chat`. The launcher's

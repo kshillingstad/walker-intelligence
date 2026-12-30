@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import re
@@ -155,10 +156,14 @@ class Protocol(Base):
         self.assertIsNone(self.server.handle_line(json.dumps([{"jsonrpc": "2.0", "method": "x"}])))
 
     def test_handler_bug_is_a_tool_error(self):
-        with mock.patch.object(mcp.Server, "tool_projects", side_effect=RuntimeError("boom")), mock.patch("sys.stderr"):
+        errors = io.StringIO()
+        with mock.patch.object(mcp.Server, "tool_projects", side_effect=RuntimeError("boom")), mock.patch("sys.stderr", errors):
             r = self.tool("projects")
         self.assertTrue(r["isError"])
         self.assertNotIn("boom", text_of(r))
+        with mock.patch.object(self.server, "handle", side_effect=ValueError("boom")), mock.patch("sys.stderr", errors):
+            self.assertEqual(self.server.safe(request(4, "ping"))["error"]["code"], -32603)
+        self.assertNotIn("boom", errors.getvalue())
 
 
 class Listing(Base):
@@ -226,6 +231,31 @@ class Tools(Base):
         r = self.tool("memory_search", query="x")
         self.assertTrue(r["isError"])
         self.assertIn("not configured", text_of(r))
+
+    def test_memory_credentials_never_reach_the_search_command_or_tool_result(self):
+        for query in ("PIN=1432", "592731", "OT\x1b[31mP: 832117", "PresharedKey = synthetic-value", "password=8675"):
+            self.assertEqual(text_of(self.tool("memory_search", query=query)), "Nothing related in memory.")
+        self.assertFalse(self.lines(self.asked))
+        self.memory([{"kind": "PIN=4482", "title": "OTP: 790512", "text": "PresharedKey = synthetic-value\ncount=42", "score": 0.9},
+                     {"kind": "clipboard", "title": "", "text": "591429", "score": 0.86},
+                     {"kind": "window", "title": "x" * 152 + " PIN=2365", "text": "password=9944", "score": 0.7}])
+        text = text_of(self.tool("memory_search", query="build"))
+        self.assertNotRegex(text, r"4482|790512|synthetic-value|591429|236|9944")
+        self.assertIn("count=42", text)
+        self.assertIn("[redacted]", text)
+
+    def test_desktop_titles_are_masked_but_calculations_keep_their_digits(self):
+        with mock.patch.object(self.server, "tool_desk_list", return_value="Mail · PIN=1123"):
+            self.assertNotIn("1123", text_of(self.tool("desk_list", what="windows")))
+        self.assertIn("123456", text_of(self.tool("calc", expression="123455+1")))
+
+    def test_long_masked_prefix_cannot_reveal_a_partial_code(self):
+        prefix = "safe count=42\npassword="
+        text = prefix + "x" * (mcp.logs.PRE_CUT - len(prefix) - 4) + "\n829541"
+        masked = mcp.private_text(text)
+        self.assertIn("count=42", masked)
+        self.assertNotIn("829", masked)
+        self.assertIn("cut off", masked)
 
     def test_query(self):
         r = self.tool("query", operation="system.port", args={"port": 8080})
@@ -298,6 +328,20 @@ class Tools(Base):
                                                        ["dispatch", "movetoworkspacesilent", "3,address:0x5500aa000001"],
                                                        ["dispatch", "workspace", "2"]])
 
+    def test_private_errand_tool_can_arrange_but_never_open(self):
+        env = dict(self.env, WI_CHAT_MCP="1")
+        server = mcp.Server(env=env, desk_factory=self.server.desk_factory)
+        self.assertNotIn("desk_arrange", self.server.names)
+        self.assertNotIn("desk_arrange", mcp.Server(mcp.READ_ONLY, env=env).names)
+        props = server.describe("desk_arrange", self.config)["inputSchema"]["properties"]
+        self.assertEqual(props["action"]["enum"], ["focus", "move", "go"])
+        self.assertNotIn("url", props)
+        for args in ({"action": "open"}, {"action": "open", "url": "https://example.org"},
+                     {"action": "go", "workspace": "2", "url": "https://example.org"}):
+            self.assertTrue(server.call("desk_arrange", args)["isError"])
+        self.assertEqual((self.opened, self.lines(self.dispatched)), ([], []))
+        self.assertIn("Switched to workspace 2", text_of(server.call("desk_arrange", {"action": "go", "workspace": "2"})))
+
     def test_desk_act_refusals_dispatch_nothing(self):
         for arguments, expect in (
                 ({"action": "close", "selector": "Docs"}, "must be one of"), ({"action": "focus"}, "needs “selector”"),
@@ -327,6 +371,24 @@ class Tools(Base):
         self.assertEqual((base64.b64decode(r["content"][0]["data"]), r["content"][0]["mimeType"]), (PNG, "image/png"))
         self.assertIn(self.home + "/picture.png", text_of(r))
 
+    def test_reference_prefers_instruction_editing_only_for_an_unspecified_preset_and_strength(self):
+        cfg = {**self.config, "image_runner": "/test/sd-cli", "image_runner_presets": {"fast": ["a"], "quality": ["b"]},
+               "image_runner_options": {"quality": {"reference": "edit"}}}
+        path = Path(self.home) / "config.json"
+        path.write_text(json.dumps(cfg))
+        ref = self.home + "/Pictures/wi/made.png"
+        with mock.patch("wi.image.generate", return_value=self.image_result(PNG)) as generate:
+            for params, expected in (({}, None), ({"reference": ref}, "quality"), ({"reference": ref, "preset": "fast"}, "fast"),
+                                     ({"reference": ref, "strength": 0.6}, None), ({"reference": ref, "preset": "edit"}, "quality")):
+                self.assertFalse(self.tool("image", prompt="a fox", **params)["isError"])
+                self.assertEqual(generate.call_args.args[1], expected)
+            cfg["image_runner_options"] = {"retouch": {"reference": "edit"}}
+            cfg["image_runner_presets"]["retouch"] = ["c"]
+            path.write_text(json.dumps(cfg))
+            self.assertTrue(self.tool("image", prompt="x", reference=ref, preset="edit")["isError"])
+            self.assertFalse(self.tool("image", prompt="x", reference=ref)["isError"])
+            self.assertEqual(generate.call_args.args[1], "retouch")
+
     def test_image_path_only_when_large_or_not_a_png(self):
         for data in (PNG + b"\0" * mcp.IMAGE_LIMIT, b"not a picture"):
             with mock.patch("wi.image.generate", return_value=self.image_result(data)):
@@ -351,8 +413,12 @@ class Tools(Base):
         self.assertEqual(generate.call_args.args[0], long)
         self.assertIn("The last 4 words were not used", text_of(r))
         about = next(t for t in self.server.listing() if t["name"] == "image")["description"]
-        self.assertIn("whole and unchanged", about)        # the tool says it briefly; "never shorten, soften or refuse" is in the instructions
-        self.assertIn("never shorten, soften or refuse", (Path(mcp.__file__).parent / "instructions.md").read_text())
+        self.assertIn("whole and unchanged", about)
+        instructions = (Path(mcp.__file__).parent / "instructions.md").read_text()
+        image_rule = next(line for line in instructions.splitlines() if line.startswith("- wi_image:"))
+        self.assertIn("verbatim as prompt", image_rule)
+        self.assertIn("copy reference exactly", image_rule)
+        self.assertNotRegex(image_rule, r"\b(preset|size|strength)\b")
 
     def test_image_reference_is_only_ever_one_of_the_users_own_pictures(self):
         """The path is model output: only a file under the engine's cache or the image folder is opened at all."""
@@ -510,7 +576,7 @@ class Process(Base):
         self.assertEqual([(m["jsonrpc"], m["id"]) for m in out], [("2.0", 1), ("2.0", 2), ("2.0", 3)])
         self.assertEqual([c["type"] for c in out[1]["result"]["content"]], ["image", "text"])
         for stray in ("progress on stdout", "raw bytes on descriptor 1", "child on stdout"):
-            self.assertIn(stray, err)
+            self.assertNotIn(stray, err)
 
     def test_paused_over_pipes(self):
         Path(self.pause).touch()

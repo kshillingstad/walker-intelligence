@@ -1,7 +1,7 @@
 """The assistant's own workspace: the record of the windows it put there, taking one back, and the one exception.
 
-Everything the assistant opens goes to `desk_work_workspace`, decided here and never by the model. The exception is an
-errand the user started from the launcher by asking to see something: the launcher leaves a short-lived note keyed by
+Approved desktop opens go to `desk_work_workspace`, decided here and never by the model. The exception is a
+chat the user started from the launcher by asking to see something. The launcher leaves a short-lived note keyed by
 the conversation's id, and the tool server (which gets that id from opencode with every call) opens in front while the
 note lasts. Both files live in the runtime directory beside the ask history: private, bounded, gone at logout.
 """
@@ -21,7 +21,7 @@ WINDOWS, FRONT, MAX_WINDOWS, MAX_FRONT, FRONT_SECONDS, FRONT_OPENS = "desk-opene
 APP = "wi-assistant"                            # the assistant app's window class: it lives on its overlay and is never sent away
 SETTLE = (0.25, 0.35)                           # when to look again whether a taken window kept the focus
 META = "ai.opencode/sessionID"                  # the key opencode 2.5.1 puts in a tool call's _meta
-# Words that ask to be shown something now. Anything else an errand opens stays on the assistant's workspace.
+# Words that ask to be shown something now. Other page opens stay on the assistant's workspace.
 SEE = re.compile(r"\W*(?:(?:hey|please|can you|could you|would you|will you|just|now)\W+)*"
                  r"(?:bring up|pull up|open up|open|show me|show|display|go to|take me to|let me see|launch)\b", re.I)
 clock = time.time
@@ -114,7 +114,7 @@ def forget(addresses, env=None):
             data[:] = [w for w in windows_of(data) if w["address"] not in addresses]
 
 
-# ---- the exception: an errand from the launcher that asks to see something
+# ---- the exception: a launcher chat that asks to see something
 
 def wants_front(text):
     return bool(SEE.match(text or "")) and "background" not in text.lower()
@@ -127,8 +127,7 @@ def front_left(value, now):
 
 
 def allow_front(session, env=None):
-    """Let this conversation open in front for the next two minutes, a few pages at most: enough for one errand, and
-    little for a page it read along the way to spend."""
+    """Place a few approved pages in front during the first two minutes of a launcher chat."""
     if not asks.SESSION.fullmatch(session or ""):
         return False
     with changing(FRONT, dict, env) as data:
@@ -162,8 +161,7 @@ def take_front(session, cfg, env=None):
 
 
 def open_page(desk, url, session=""):
-    """The assistant's open: a new window on its own workspace, recorded with the conversation; in front only for an
-    errand the launcher marked. The model has no say in either."""
+    """Place an approved page in front only for a marked launcher chat. Otherwise record it on the work workspace."""
     from wi import desk as desks
     if take_front(session, desk.cfg, desk.env):
         return desks.open_url(desk, url, new_window=True, front=True)

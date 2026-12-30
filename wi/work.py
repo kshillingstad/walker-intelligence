@@ -49,6 +49,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._/:@-]
 TOKEN, RUN = re.compile(r"[A-Za-z0-9._-]{1,90}\.json"), re.compile(r"work-[0-9a-f]{8}\.json")
 TASK_LIMIT, ANSWER_LIMIT, STEP_LIMIT, MAX_STEPS, MAX_FILES, MAX_WRITTEN, PATH_LIMIT, LABEL = 4000, 6000, 200, 60, 8, 50, 1024, 40
 EVENT_BYTES, LINE_BYTES, OUTPUT_BYTES, AUTH_BYTES = 32 << 20, 4 << 20, 1 << 30, 1 << 20
+OUTPUT_MARKER_LIMIT, OUTPUT_MARKER_FILES = 2 << 20, 4096
 OUTPUT_TOKENS, TOOL_LINES, TOOL_BYTES, STEPS = 4096, 120, 12000, 30
 CONFIRM_LIFE, PROBE_WAIT, TICK = 60, 20, 0.2
 # What a run may hold whatever it is told to do: memory-backed scratch space, tasks (processes and threads), memory.
@@ -255,11 +256,55 @@ def output_dir(cfg, env):
         for n in range(100):
             with contextlib.suppress(FileExistsError):
                 target = base / (stamp + (f"-{n}" if n else ""))
+                if os.path.lexists(base / f".wi-{target.name}.json"):
+                    continue
                 target.mkdir(mode=0o700)
                 return os.path.realpath(target)
     except OSError as e:
         raise unavailable(f"The output folder {base} cannot be used: {clean(e.strerror or e, True)}.", "Set work_output_dir.") from None
     raise unavailable("No new output folder could be made.", "")
+
+
+def output_signature(info):
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def record_outputs(out, original=None):
+    """Record which files this run made after the sandbox exits. A later cleanup can skip changed or added files.
+
+    Keep this private inventory outside the worker's writable folder. If traversal or recording fails, leave the
+    results available as usual and untracked. A directory name by itself is never evidence of ownership.
+    """
+    def fail(error):
+        raise error
+
+    root, files = Path(out), {}
+    try:
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or (original and not os.path.samestat(original, info)):
+            return False
+        for base, dirs, names, fd in os.fwalk(root, onerror=fail):
+            for name in dirs:
+                if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    return False
+            for name in names:
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if (len(files) >= OUTPUT_MARKER_FILES or not stat.S_ISREG(entry.st_mode)
+                        or entry.st_nlink != 1 or entry.st_uid != os.getuid()):
+                    return False
+                files[str((Path(base) / name).relative_to(root))] = output_signature(entry)
+        if not files or not os.path.samestat(info, root.lstat()):
+            return False
+        data = json.dumps({"version": 1, "directory": [info.st_dev, info.st_ino], "files": files}, separators=(",", ":"))
+        if len(data) > OUTPUT_MARKER_LIMIT:
+            return False
+        target = root.with_name(f".wi-{root.name}.json")
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(data)
+        return True
+    except (OSError, RecursionError):
+        return False
 
 
 # ---- the confirmation of a remote run
@@ -606,6 +651,7 @@ def run(task, directory=None, files=(), model=None, env=None, progress=None, con
             raise unavailable("No local model server is configured.", "Set ollama_port in the wi config.")
         model_id = agent.ensure_model(cfg, chosen["name"].split("/", 1)[1])
     out, base, ident = output_dir(cfg, env), state_base(cfg, env), os.urandom(4).hex()
+    original = os.lstat(out)
     run_dir, record, relay, proc = Path(tempfile.mkdtemp(prefix=f"work-{ident}-", dir=base)), base / f"work-{ident}.json", None, None
     flags, done, steps, texts, failure, count = [], threading.Event(), [], {}, "", 0
     try:
@@ -684,9 +730,14 @@ def run(task, directory=None, files=(), model=None, env=None, progress=None, con
         shutil.rmtree(run_dir, ignore_errors=True)
         with contextlib.suppress(OSError):
             record.unlink()
+        paths, total = [], 0
         with contextlib.suppress(OSError):
-            os.rmdir(out)                               # a run that wrote nothing leaves no empty folder behind
-    paths, total = written(out) if os.path.isdir(out) else ([], 0)
+            if os.path.samestat(original, os.lstat(out)):
+                try:
+                    os.rmdir(out)                       # a run that wrote nothing leaves no empty folder behind
+                except OSError:
+                    record_outputs(out, original)
+                    paths, total = written(out)
     kept = f" What it wrote is in {out}." if paths else ""
     if "timeout" in flags:
         raise WiError("work_timeout", f"The work did not finish within {cfg['work_timeout']} s and was stopped." + kept, "Ask for less, or raise work_timeout.")

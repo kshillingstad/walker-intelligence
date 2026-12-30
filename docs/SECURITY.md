@@ -27,7 +27,7 @@ protection counts only if it is enforced in code.
 
 | Protection | Where |
 |---|---|
-| The engine offers one provider, Ollama on 127.0.0.1. Its provider list and stored logins are read back before use; anything else stops it. Each conversation is read back and deleted unless it is on the local provider and the chosen model. | `wi/engine.py` |
+| The engine verifies local Ollama and any configured Ollama or llama.cpp loopback forwards, rejects stored provider logins and checks the selected model and tool policy. A private host needs a separate chat connection. | `wi/engine.py`, `wi/hosts.py` |
 | The engine runs with its own `HOME` and XDG directories and an environment reduced to `PATH`, locale and time zone, so it does not read your own opencode's providers or logins. | `wi/engine.py` |
 | The engine denies built-in shell and file tools for both agents. A connected chat can run shell commands through [tmux](TMUX.md) outside the sandbox. | `wi/engine.py` |
 | Each tool has a rule per agent: allowed, asks, or denied. An errand cannot read memory or run queries, make images, start work or use the browser or tmux. | `wi/engine.py`, [TOOLS.md](TOOLS.md#what-each-agent-may-call) |
@@ -65,9 +65,9 @@ are editing stays open.
 | Mode | What can run without a card |
 |---|---|
 | **Ask every time** | Every request gets a card. Choosing this mode clears prior grants. You can still select **Always in this chat** for an offered action. |
-| **Smart** (default) | Images in any chat. In the visible chat, focus or move a window, switch workspaces, or open a plain public page. |
+| **Smart** (default) | Images in any chat. In the visible chat, focus or move a window and switch workspaces. |
 | **Auto** | Smart actions and validated local sandbox work in **all chats**, including background chats. A background task can move your windows or read an entire allowed folder. |
-| **Allow everything in this conversation** | Local work, images and desktop actions including any accepted HTTP or HTTPS address in one chat. This override ends when the app quits or you select another mode. |
+| **Allow everything in this conversation** | Local work, images and window actions. Web access remains separate. This override ends when the app quits or you select another mode. |
 
 **Review picture prompts** makes Smart and Auto ask before generating a
 picture. The single-chat **Allow everything** override skips that review.
@@ -83,12 +83,12 @@ and none is a guarantee.
 
 | Heuristic | What it decides | What it can get wrong |
 |---|---|---|
-| The Smart and Auto address rule (`web_host`) | A plain public page needs a lower-case `http(s)://` scheme, an ordinary public-looking host name and no credentials, `?` or `#`. | A path or subdomain can carry data. A public name can resolve to a local address. The rule does no DNS lookup. |
+| The optional site and Auto web grants | Screened public HTTPS origins without credentials, queries or fragments. | A path or subdomain can carry data. A public name can resolve to a local address. The rule does no DNS lookup. |
 | The browser action-word list (`ACTING`) | Whether a link or address looks like it does something (buy, delete, unsubscribe, …), in which case `browser_follow` and `browser_open` refuse it. | A link that changes something under a name with none of the words is followed. Some harmless words are refused. Redirects are checked only after the fact. |
 | Browser secret fields | Which fields are never read or typed into: by type, by name, and by a value that looks like a card number. | A secret in an ordinary field with an unremarkable name is read like any text. A picture of a tab shows everything on it. |
 | Browser local-address rule | That `browser_open` and `browser_follow` refuse this computer and the local network. | It reads the address as written. A public name pointing at a private address is loaded. |
 | The front door's label | Whether launcher words are an errand or a conversation. | A question labelled an errand gets an agent that cannot look anything up; an errand labelled a conversation opens the window. Any doubt becomes a conversation. |
-| The "show me" phrase list | Whether an errand's pages open in front of you. | Phrasing it does not know opens the page on the assistant's workspace instead. |
+| The "show me" phrase list | Whether an approved page from a launcher chat opens in front. | Phrasing it does not know opens the page on the assistant's workspace instead. |
 | The picture check | Whether a picture matches its request. | It is one small model's opinion. Nothing acts on it. |
 | Secret redaction in `wi explain` | What is replaced with `[redacted]` in a log. | Pattern-based: read the output before sharing it. |
 
@@ -96,33 +96,47 @@ and none is a guarantee.
 
 ## What can leave this machine
 
-**To a remote model: one way.** A work task run on a remote work model sends
+**Private chat hosts.** By default there are none. For each
+[configured host](CONFIGURATION.md#private-model-hosts), checking availability
+requests the model list. Connecting a chat can share the entire conversation,
+attachments, earlier tool results, picture checks, working paths and system
+metadata. Models enabled for tools also receive your instructions, automatic
+lookups and subsequent tool results under your usual permissions. The
+connection applies to one conversation and one selected host and model.
+Switching back to this device cannot recall data the host has already received.
+The host's logs and retention settings apply independently.
+
+**Remote work.** A work task run on a remote work model sends
 the task and the contents of the files it reads to that provider. It needs a
 remote model you configured and your confirmation for that task. If the model
 entry lists `hosts`, the run can reach only those names on port 443; without
 `hosts` the run shares this computer's whole network and the confirmation
 says so. In both cases the login exported for that provider is readable by
-the run. No other part of the assistant can use a remote model.
+the run. Connecting a private chat never approves a remote work request.
 
-**To web sites: addresses.** Opening a page is an ordinary web request, and
-the address is written by the model:
+**Web access.** Chat tools must ask before opening a URL, reading a page
+or listing tabs. Neither Auto nor the broader single-chat approval mode
+alone grants that permission. You can authorize a screened HTTPS site or
+opt a chat into automatic web access while in Auto. Addresses can disclose
+private information even without a query. Redirects, scripts, cookies and
+subresources are controlled by the browser. See [the limits](BROWSER.md#what-this-does-not-cover).
+An unattended errand cannot browse. Explicit URL commands still open the
+requested address.
 
-- Smart and Auto can approve a plain public page for `desk_act open`.
-  An address could include memory hits, query results or content from a
-  work task. Choose **Ask every time** to review these opens yourself.
-- Errands and **Allow everything in this conversation** can open any accepted
-  HTTP or HTTPS address, even localhost or a router, with your browser's
-  cookies. An errand can see your words, instructions, window titles, monitor
-  and workspace names, and project details. It cannot read memory or run queries.
-- With the browser tools enabled, a conversation's model may read any open
-  tab and open any public address without asking. A hostile page can tell it
-  to open an address carrying what it read elsewhere. The data fence and the
-  instructions make that less likely; nothing in code prevents it.
+**Images and clipboard.** Viewing an image inside WI needs no external
+program. Choosing **Open in browser** or **Open in image viewer** hands
+the selected file to that application through its desktop entry.
+[Flatpak forwarding](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-run)
+can grant temporary read and write access to the file. Copying puts the
+picture on the system clipboard where other apps and history managers can
+retain it. The browser, image viewer and clipboard are outside WI's deletion
+controls.
 
-**What `wi` cannot see.** `wi` checks that the model server is at 127.0.0.1.
-It cannot check what the server at that address does with a request: if the
-Ollama model you name is one that Ollama itself forwards elsewhere, `wi`
-cannot tell.
+**Trust in the endpoint.** WI checks loopback addresses and rejects private
+host models advertised as cloud aliases. The configured listener and its
+transport must authenticate the destination. WI cannot verify what is
+behind a port or what a server does with a request. Use trusted endpoints
+and review logging and cloud settings on each machine.
 
 **Outside the engine.** A few commands leave the boundary described above by
 design: `wi open` hands text to your own opencode (see
@@ -141,11 +155,11 @@ Nothing is encrypted by `wi`; private files are mode 0600 in folders of mode
 |---|---|---|
 | Conversations: your messages, answers, tool calls and results, attached and generated pictures | `<engine_home>/data` (opencode's own database) | You delete the conversation, or it has been untouched for `engine_keep_days` (default 30) when the engine starts |
 | Copies of pictures you attached, and of pictures shown | `<engine_home>/cache/wi-attach/<conversation>/`, `…/cache/wi-images/<conversation>/` | The conversation is deleted |
-| A temporary screenshot | a private file under the engine's cache | It is sent or removed. A screenshot used directly as an image-mode reference stays until the app quits so **Try again** can reuse it. |
-| Which conversations used a remote model | `<engine_home>/remote/<conversation>.json` | The conversation is deleted |
-| The engine's log | `<engine_home>/serve.log` | Emptied at each engine start |
+| A temporary screenshot or clipboard image | A private file under the engine's cache | Removed on send, removal or exit. An image-mode reference can stay until exit so **Try again** can reuse it. |
+| Which conversations used a remote work model | `<engine_home>/remote/<conversation>.json` | The conversation is deleted |
+| Legacy engine output | `<engine_home>/serve.log` | Older copies remain until removed. WI now discards server stdout and stderr. OpenCode can maintain its own internal logs. |
 | Generated pictures, each with a sidecar holding the prompt and seed | `image_dir` (default `~/Pictures/wi`) | You delete them |
-| Work results | `work_output_dir/<date-time>/` (default `~/Documents/wi-work`) | You delete them |
+| Work results and a private file inventory for cleanup | `work_output_dir/<date-time>/` and an adjacent `.wi-<date-time>.json` (default `~/Documents/wi-work`) | You delete them |
 | A work run's configuration and, for a remote run, the exported login | a folder under `$XDG_RUNTIME_DIR/wi/` | The run ends |
 | The engine's address and password | `$XDG_RUNTIME_DIR/wi/engine.json` | The engine stops, or logout |
 | A voice recording | `$XDG_RUNTIME_DIR/wi/` | Right after transcription; the transcript is not stored there |
@@ -161,6 +175,28 @@ the engine starts, and skips any that is running.
 `wi` keeps no desktop memory of its own. `memory_search` runs your memory
 program, and what that program stores is governed by it.
 
+## Background indexing
+
+**Privacy and data** shows a switch for each supported collector. The
+tmux watcher supplies **Terminal activity** automatically. External
+collectors can register with `terminal.indexSources`. They must check
+`wi.indexing.enabled(source)` before capture, embedding, storage and search.
+An empty `no-clipboard-index` or `no-terminal-index` file in
+`$XDG_CONFIG_HOME/wi` (normally `~/.config/wi`) pauses that source. The
+switches start on for configured sources. A switch cannot activate a
+collector disabled by the administrator.
+
+Pausing keeps history. The tmux watcher drops its temporary pane snapshot.
+Resuming can capture text still present in clipboard history or panes.
+Direct reads, manual pasting, screenshot OCR and the system clipboard
+manager have separate controls.
+
+WI filters likely credentials such as PINs, one-time codes and private
+keys from passive text before it reaches tools. Heuristics can miss split
+or unlabeled secrets and can hide ordinary numbers. They do not scrub
+pixels, your own chat submissions, explicit commands or earlier records.
+Use a separate trusted channel for credentials.
+
 ## Pausing and releasing
 
 Pause (`terminal.pauseFile`, see [DESKTOP.md](DESKTOP.md#switching-it-off))
@@ -173,6 +209,23 @@ Ollama models. It leaves a voice recording, the window and the notification
 services alone.
 
 ## Deleting
+
+In the assistant open the **approvals menu → Privacy and data**. Finish
+active work, stop the engine when prompted, then choose any combination
+of chat history, temporary data, generated images and work results. **Select
+all verified files** includes every verified category. Review the paths and
+file counts, acknowledge the deletion, then choose **Delete and quit**.
+The app discards unsent drafts when it quits. Cancel before the final
+confirmation to keep the files. Stopping the engine is a separate action.
+
+The review covers WI-owned files, including cached attachments, engine
+logs, matched image and prompt pairs, verified orphan runner prompts,
+stale verified work credentials and verified unchanged work results.
+Unverified, changed or unmatched files and older work folders can remain.
+Check the warnings. An active indexer can recreate temporary data. Models,
+settings, original attachments, system journals, desktop memory, clipboard
+history, browser data, remote copies and backups have independent lifetimes.
+This is ordinary file deletion. It cannot guarantee secure erasure.
 
 - **One conversation:** right-click its row in the window and choose Delete.
   That removes it from the engine with its picture copies and remote record. It is an ordinary delete through opencode's API, not a secure erase.

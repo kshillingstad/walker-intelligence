@@ -41,7 +41,7 @@ OOM = re.compile(r"out ?of ?memory|OutOfMemoryError|Allocation on device", re.I)
 FILE = re.compile(r"[A-Za-z0-9._/-]+")
 LOCAL = ("localhost", "127.0.0.1", "::1")
 # The runner is stable-diffusion.cpp's sd-cli. Sampling redraws "  |===>  | 3/4 - 1.28s/it"; loading counts tensors in MB/s.
-STEP = re.compile(r"(\d+)/(\d+) - [\d.]+(?:s/it|it/s)")
+STEP = re.compile(r"(\d+)/(\d+) -\s+[\d.]+(?:s/it|it/s)")
 RUNNER_OOM = re.compile(r"out of memory", re.I)
 RUNNER_MISSING = re.compile(r"init model loader from file failed: '([^']*)'")
 # sd-cli reads "<lora:PATH:W>" in a prompt as a file to load, so the bracket is dropped: the words stay, the tag is gone.
@@ -117,6 +117,30 @@ def default_preset(names):
     return "fast" if "fast" in names or not names else names[0]
 
 
+def preset_label(cfg, preset):
+    """Name the main image model in the picker, keeping its path and any auxiliary encoders out of the UI."""
+    if cfg["image_backend"] == "runner":
+        if label := cfg["image_runner_options"].get(preset, {}).get("label"):
+            return label
+        args = cfg["image_runner_presets"].get(preset, [])
+        main = next((path for flag, path in zip(args, args[1:]) if flag in ("-m", "--model", "--diffusion-model")), "")
+    else:
+        slot = "fast" if preset == "fast" else "unet"
+        main = cfg["image_models"].get(slot, MODELS[slot])
+    if not isinstance(main, str):
+        return preset
+    stem = re.sub(r"[._-]+", "-", Path(main).stem.lower())
+    stem = re.sub(r"^flux-([123])-", r"flux\1-", stem)
+    for prefix, model in (("schnell", "FLUX.1 Schnell"), ("flux1-schnell", "FLUX.1 Schnell"),
+                          ("flux1-dev", "FLUX.1 Dev"), ("flux1-kontext-dev", "FLUX.1 Kontext"),
+                          ("flux2-klein-4b", "FLUX.2 Klein 4B"), ("flux2-klein-9b", "FLUX.2 Klein 9B"),
+                          ("flux3-image-klein-base", "FLUX 3 Klein Base"), ("flux3-image-klein", "FLUX 3 Klein"),
+                          ("z-image-turbo", "Z-Image Turbo")):
+        if stem == prefix or stem.startswith(prefix + "-"):
+            return model + " · " + preset.replace("_", " ").replace("-", " ").capitalize()
+    return preset
+
+
 def options(cfg, preset):
     """A preset's options with their defaults: {"reference": "init" | "edit" | "", "reference_args", "strength", "prompt_words"}."""
     return {"reference": "init", "reference_args": [], "strength": DEFAULT_STRENGTH, "prompt_words": None,
@@ -126,6 +150,20 @@ def options(cfg, preset):
 def with_reference(cfg):
     """The presets that can start from a picture. Only the program takes one."""
     return [p for p in presets(cfg) if options(cfg, p)["reference"]] if cfg["image_backend"] == "runner" else []
+
+
+def edit_presets(cfg):
+    """Instruction edits use -r, unlike the ordinary image-to-image presets with a strength slider."""
+    return [p for p in with_reference(cfg) if options(cfg, p)["reference"] == "edit"]
+
+
+def resolve_preset(name, names, edits, *, reference=False, strength=None):
+    """Keep explicit choices, including an installed 'edit'. Only a chat tool request sets reference here."""
+    if name == "edit" and name not in names and "quality" in edits:
+        return "quality"  # Older commands and saved recipes used separate generation and edit presets.
+    if name is None and reference and strength is None and edits:
+        return "edit" if "edit" in edits else default_preset(edits)
+    return name
 
 
 def kind_of(head):
@@ -349,7 +387,7 @@ def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None,
         raise WiError("invalid_argument", "The description holds a character that cannot be used.", "", USAGE)
     cfg = config.load(env)
     names = presets(cfg)
-    preset = default_preset(names) if preset is None else preset
+    preset = default_preset(names) if preset is None else resolve_preset(preset, names, edit_presets(cfg))
     if names and preset not in names:
         raise WiError("invalid_argument", f"“{clean(str(preset), True)[:40]}” is not an image preset.", "Presets: " + ", ".join(names), USAGE)
     if size is not None and size not in SIZES:
@@ -461,7 +499,13 @@ def watcher(progress):
         *pieces, state["rest"] = re.split(r"[\r\n]", (state["rest"] + text)[-4000:])
         for piece in pieces:
             step = STEP.search(piece)
-            now = f"Step {step[1]} of {step[2]}" if step else "Decoding…" if "decoding" in piece else state["last"] or "Loading the model…"
+            # The current CLI mentions "encoding / decoding" during model setup.
+            if step:
+                now = f"Step {step[1]} of {step[2]}"
+            elif "sample completed in " in piece or re.search(r"decoding \d+ latent", piece):
+                now = "Decoding…"
+            else:
+                now = state["last"] or "Loading the model…"
             if now != state["last"]:
                 progress(now)
                 state["last"] = now
@@ -513,8 +557,8 @@ def runner_error(code, errors):
         return WiError("image_unavailable", f"A model file is missing or unreadable: {name_of(found[1]) or 'unnamed'}.",
                        "Check image_runner_presets.", UNAVAILABLE)
     lines = [line.strip() for line in errors.splitlines() if line.strip()]
-    line = next((l for l in lines if l.startswith("[ERROR]")), lines[-1] if lines else "")
-    line = clean(re.sub(r"^\[ERROR\]\s*\S+:\d+\s*-\s*", "", line), True)[:200]
+    line = next((l for l in lines if l.startswith(("[ERROR]", "[E]"))), lines[-1] if lines else "")
+    line = clean(re.sub(r"^\[ERROR\]\s*\S+:\d+\s*-\s*|^\[E\]\s*| --- \S+:\d+$", "", line), True)[:200]
     if code == -signal.SIGKILL:
         return stopped()
     how = f"signal {-code}" if code < 0 else f"exit status {code}"

@@ -79,10 +79,10 @@ def chat(text="", session=None, attach=(), errand=False, show=True, project=None
             out.update(session=made["id"], title=made["title"], model=made.get("model", ""))
         # Starting the engine and waiting for its tools can take seconds. Respect a pause in the meantime.
         config.refuse_if_paused(cfg)
-        if from_launcher and errand and cfg["desk_foreground_errands"]:
+        if from_launcher and not errand and cfg["desk_foreground_errands"]:
             from wi import deskwork
             if deskwork.wants_front(text):
-                # Install the note before sending. The first tool can run before send() returns.
+                # This is only a placement hint. The chat must still approve the URL.
                 deskwork.allow_front(out["session"], env)
         if image is not None:
             out["image"] = client.image_turn(out["session"], text, image.get("preset"), image.get("size"), image.get("ref"),

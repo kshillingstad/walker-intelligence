@@ -10,8 +10,8 @@ and the class is decided here from plain facts about an element, never by the mo
 
 `follow` never clicks: it takes a link's address and loads it. It refuses whatever is not a plain link (a script
 address, a download, an onclick handler, a button, embedded credentials) and any link or address whose words look like
-an action (ACTING), and points at `press_button`, which asks. Typing and pressing happen only in tabs this process opened;
-the user's own tabs are read, never navigated or clicked. Passwords and similar fields are never read or filled, and
+an action (ACTING), and points at `press_button`, which asks. Typing and pressing happen only in web tabs this chat opened.
+The user's own web tabs are read, never navigated or clicked. Passwords and similar fields are never read or filled, and
 there is no tool that runs script, reads cookies or storage, or sees the network.
 
 `open` and `follow` also refuse an address of this computer or the local network (LOCAL; `browser_local_addresses`
@@ -41,7 +41,7 @@ import threading
 import time
 import urllib.parse
 
-from wi import config, mcp
+from wi import config, logs, mcp
 from wi.render import clean
 from wi.result import UNAVAILABLE, USAGE, WiError
 
@@ -82,7 +82,7 @@ RESERVED = frozenset("navigate back forward reload stop frames snapshot find cli
 STR, INT, BOOL = {"type": "string"}, {"type": "integer", "minimum": 1, "maximum": 999999}, {"type": "boolean"}
 
 TOOLS = {t.name: t for t in (
-    mcp.Tool("tabs", "List the open browser tabs.", {}),
+    mcp.Tool("tabs", "List available HTTP and HTTPS tabs.", {}),
     mcp.Tool("open", "Open a web address; returns its text.", {"url": STR}, ("url",)),
     mcp.Tool("read", "Text of a tab: links are (L3), fields (F4), buttons (C5). part=2 continues; find=words filters.",
              {"tab": INT, "part": INT, "find": STR}),
@@ -92,8 +92,7 @@ TOOLS = {t.name: t for t in (
     mcp.Tool("press_button", "Press button C5. Asks the user.", {"control": STR}, ("control",), read_only=False),
     mcp.Tool("picture", "Picture of a tab.", {"tab": INT}),
 )}
-# The three classes, by tool name. wi.engine turns them into permission rules for the assistant: read and navigate
-# allowed, act asked. The unattended errand gets none of them.
+# The engine asks for all three classes. The window may approve reads and navigation under the user's web policy.
 READ, NAVIGATE, ACT = ("tabs", "read", "picture"), ("open", "follow"), ("type", "press_button")
 
 
@@ -323,6 +322,8 @@ class Link:
 
 LIBRARY = r"""
 (function (op, a) {
+  // The tab can change after Target.getTargets, including just before a fill or click.
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return {blocked: true};
   const W = globalThis.__wi || (globalThis.__wi = {ids: new WeakMap(), all: new Map(), n: 0});
   const MAX_EL = %(elements)d, MAX_CHARS = 400000, MAX_LINES = %(lines)d;
   const GA = Element.prototype.getAttribute, HA = Element.prototype.hasAttribute;
@@ -577,7 +578,7 @@ def classify(el):
         return "" if kind in ("hidden", "file") else "field"
     if tag == "A" and not not_a_link(el):
         return "link"
-    if tag == "A" and re.match(r"(?i)(mailto|tel|sms):", str(el.get("href") or "")) and not el.get("onclick"):
+    if tag == "A" and el.get("href") and not web_page(el["href"]):
         return ""
     return "control" if tag in ("A", "BUTTON", "INPUT", "SUMMARY") or el.get("role") in ROLES or el.get("onclick") else ""
 
@@ -655,6 +656,8 @@ def parts_of(lines):
 def render(doc, part=1, find=""):
     """(text, table): one part of a page for the model. Title and address first, then the main content."""
     lines, table = flatten(doc)
+    # Remove likely credentials before search or pagination separates a value from its label.
+    lines = logs.redact("\n".join(lines))[0].split("\n") if lines else []
     if find and (words := [w for w in clean(find, True).lower().split() if w]):
         hits = ([i for i, line in enumerate(lines) if all(w in line.lower() for w in words)]
                 or [i for i, line in enumerate(lines) if any(w in line.lower() for w in words)])
@@ -683,18 +686,37 @@ def host_of(url):
         return ""
 
 
+def web_page(url):
+    """An actual web document. Browser internals, local files and opaque URLs are outside the tools' scope."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    try:
+        return bool(urllib.parse.urlsplit(url).hostname)
+    except ValueError:
+        return False
+
+
 class Browser:
-    """Tabs, pages and the seven tools over one Link. State is small: which tabs are this process's own, which tab was
-    used last (its elements are the ones follow, type and press mean), and a permanent number for every tab seen."""
+    """One connection, with a separate last tab and exclusive ownership of new tabs for each conversation."""
 
     def __init__(self, link=None, settle=SETTLE, pause=0.4):
         self.link, self.settle_for, self.pause, self.cfg = link or Link(), settle, pause, {}
+        self.numbers, self.hosts, self.owners, self.chat = {}, set(), {}, ""
         self.forget()
 
     def forget(self):
         """After the connection is lost: sessions and script worlds died with it. Tab numbers are kept."""
         self.sessions, self.worlds, self.tables, self.own, self.last = {}, {}, {}, [], None
-        self.numbers, self.hosts = getattr(self, "numbers", {}), getattr(self, "hosts", set())
+        self.previous = {}
+
+    def select_chat(self, chat):
+        """MCP calls are serial. A link or field number always refers to this chat's last page."""
+        if chat != self.chat:
+            if self.last is not None:
+                self.previous[self.chat] = self.last
+            self.chat, self.last = chat, self.previous.pop(chat, None)
+            self.tables.clear()
+            self.hosts.clear()
 
     def cmd(self, method, params=None, session=None, timeout=None):
         try:
@@ -705,15 +727,23 @@ class Browser:
 
     # -- tabs
 
-    def targets(self):
-        found = [t for t in self.cmd("Target.getTargets").get("targetInfos") or []
-                 if isinstance(t, dict) and t.get("type") == "page" and isinstance(t.get("targetId"), str)
-                 and not str(t.get("url") or "").startswith(("devtools://", "chrome-extension://", "chrome-untrusted://"))]
+    def targets(self, timeout=None):
+        all_tabs = [t for t in self.cmd("Target.getTargets", timeout=timeout).get("targetInfos") or []
+                    if isinstance(t, dict) and t.get("type") == "page" and isinstance(t.get("targetId"), str)]
+        # Do not mistake a hidden tab for a new one, or expose other chats' titles to this chat.
+        self.existing = {t["targetId"] for t in all_tabs}
+        web = [t for t in all_tabs if web_page(t.get("url"))]
+        live = {t["targetId"] for t in web}
+        self.own = [t for t in self.own if t in live]
+        self.owners = {t: c for t, c in self.owners.items() if t in self.existing}
+        self.previous = {c: t for c, t in self.previous.items() if t in live}
+        for target in self.sessions.keys() - live:
+            self.worlds.pop(self.sessions.pop(target), None)
+            self.tables.pop(target, None)
+        found = [t for t in web if self.owners.get(t["targetId"], self.chat) == self.chat]
         for t in found:
             self.numbers.setdefault(t["targetId"], len(self.numbers) + 1)
         self.hosts |= {host_of(str(t.get("url") or "")) for t in found} | {""}     # sites already open are not news (see arrived)
-        live = {t["targetId"] for t in found}
-        self.own = [t for t in self.own if t in live]
         return sorted(found, key=lambda t: self.numbers[t["targetId"]])
 
     def target(self, number=None):
@@ -738,8 +768,10 @@ class Browser:
         session = self.session(target)
         for again in (True, False):
             if session not in self.worlds:
-                frame = self.cmd("Page.getFrameTree", session=session).get("frameTree", {}).get("frame", {}).get("id")
-                self.worlds[session] = self.cmd("Page.createIsolatedWorld", {"frameId": frame, "worldName": "wi"}, session).get("executionContextId")
+                frame = self.cmd("Page.getFrameTree", session=session).get("frameTree", {}).get("frame", {})
+                if not web_page(frame.get("url")):
+                    raise bad("Only HTTP and HTTPS tabs can be used.")
+                self.worlds[session] = self.cmd("Page.createIsolatedWorld", {"frameId": frame["id"], "worldName": "wi"}, session).get("executionContextId")
             try:
                 r = self.cmd("Runtime.evaluate", {"expression": f"({LIBRARY}){MARK}({json.dumps(op)}, {json.dumps(arg or {})})",
                                                   "contextId": self.worlds[session], "returnByValue": True, "userGesture": op == "click"}, session)
@@ -750,7 +782,11 @@ class Browser:
                 raise
             if "exceptionDetails" in r:
                 raise no("The page could not be read.")
-            return r.get("result", {}).get("value") if isinstance(r.get("result"), dict) else None
+            value = r.get("result", {}).get("value") if isinstance(r.get("result"), dict) else None
+            if (isinstance(value, dict) and value.get("blocked") is True) or (
+                    op in ("collect", "state") and not (isinstance(value, dict) and web_page(value.get("url")))):
+                raise bad("Only HTTP and HTTPS tabs can be used.")
+            return value
 
     def settle(self, target):
         """Wait for the document to finish loading, a little longer for its scripts, never more than settle_for seconds."""
@@ -800,15 +836,21 @@ class Browser:
         """A new background tab of our own with this address. Only tabs made here are ever closed, the oldest first."""
         self.targets()              # the tabs already there keep the lower numbers
         target = self.cmd("Target.createTarget", {"url": "about:blank", "background": True}).get("targetId")
-        if not isinstance(target, str) or not target or target in self.numbers:
+        if not isinstance(target, str) or not target or target in self.numbers or target in self.existing:
             raise no("The browser did not open a tab.")
         self.own.append(target)
+        self.owners[target] = self.chat
         self.numbers.setdefault(target, len(self.numbers) + 1)
         while len(self.own) > OWN_TABS:
-            old = self.own.pop(0)
-            self.sessions.pop(old, None)
+            # Recycle this chat's oldest tab. With four other chats using the shared budget,
+            # give the oldest tab back to the user without closing it or exposing it to this chat.
+            old = next((t for t in self.own[:-1] if self.owners[t] == self.chat), self.own[0])
+            self.own.remove(old)
             try:
-                self.cmd("Target.closeTarget", {"targetId": old})
+                if self.owners[old] == self.chat:
+                    self.cmd("Target.closeTarget", {"targetId": old})
+                elif session := self.sessions.get(old):
+                    self.cmd("Emulation.clearDeviceMetricsOverride", session=session, timeout=2)
             except (Refused, Slow):
                 pass
         self.last = target
@@ -860,7 +902,7 @@ class Browser:
                 + (" (the assistant’s own)" if t["targetId"] in self.own else "") + (" (last used)" if t["targetId"] == self.last else "")
                 for t in tabs[:MAX_TABS]]
         more = [f"… and {len(tabs) - MAX_TABS} more"] if len(tabs) > MAX_TABS else []
-        return "\n".join(rows + more) or "No tab is open."
+        return "\n".join(rows + more) or "No web tab is available."
 
     def open(self, args):
         url = args["url"].strip()
@@ -881,6 +923,8 @@ class Browser:
         if reason := not_a_link(el):
             if classify(el) == "field":
                 raise bad("That is a field, not a link.", "Use browser_type.")
+            if el.get("href") and not web_page(el["href"]):
+                raise bad("This link was not followed because only http and https addresses can be loaded.")
             raise bad(f"“{one(el.get('name'), 40)}” was not followed: {reason}.", "Use browser_press_button, which asks the user first.")
         self.outside(el["href"], str((self.js(target, "state") or {}).get("url") or ""))
         if target in self.own:
@@ -949,7 +993,11 @@ class Browser:
             clip = {"x": number("pageX", 0), "y": number("pageY", 0), "width": width, "height": height,
                     "scale": round(min(1, SHOT_EDGE / max(width, height)) * shrink, 3)}
             try:
+                # Screenshots happen outside the page script. Check the document on both sides of capture.
+                before = self.js(target, "state")["url"]
                 data = self.cmd("Page.captureScreenshot", {"format": "jpeg", "quality": quality, "clip": clip}, session).get("data")
+                if self.js(target, "state")["url"] != before:
+                    raise bad("The page changed during capture. Read the tab again.")
             except Slow:
                 raise no("The browser did not draw that tab in time: a tab in the background of a hidden window is not drawn.") from None
             if isinstance(data, str) and data.startswith("/9j/") and len(data) <= SHOT_BYTES and re.fullmatch(r"[A-Za-z0-9+/=]+", data):
@@ -958,15 +1006,22 @@ class Browser:
         raise no("The picture of that tab is too large to show.")
 
     def close(self):
-        """At the end of the process: close the tabs made here except the one used last, which the user may want to see."""
-        if self.link.ws and self.last in self.own and (session := self.sessions.get(self.last)):
+        """Leave each chat's last tab for the user to see, releasing its viewport override."""
+        leave = set(self.previous.values()) | {self.last}
+        if self.link.ws and any(t not in leave for t in self.own):
+            # The user may have repurposed an old tab to view a file since our last call.
             try:
-                self.link.cmd(self.cfg, "Emulation.clearDeviceMetricsOverride", session=session, timeout=2)
+                self.targets(timeout=2)
             except (OSError, Slow, Refused, WiError):
-                pass
-        for target in [t for t in self.own if t != self.last]:
+                leave.update(self.own)
+        for target in self.own:
+            if not self.link.ws:
+                break
             try:
-                self.link.cmd(self.cfg, "Target.closeTarget", {"targetId": target}, timeout=2) if self.link.ws else None
+                if target not in leave:
+                    self.link.cmd(self.cfg, "Target.closeTarget", {"targetId": target}, timeout=2)
+                elif session := self.sessions.get(target):
+                    self.link.cmd(self.cfg, "Emulation.clearDeviceMetricsOverride", session=session, timeout=2)
             except (OSError, Slow, Refused, WiError):
                 pass
         self.link.drop()
@@ -1014,15 +1069,17 @@ class Server(mcp.Server):
             config.refuse_if_paused(cfg)
             if not cfg["browser_enabled"]:
                 raise no("The browser tools are switched off.", "Set browser_enabled in the wi config.", "not_configured")
+            if not self.session and self.environ().get("WI_CHAT_MCP") == "1":
+                raise bad("Open a local chat to use the browser.")
+            self.browser.select_chat(self.session)
             content = self.browser.run(name, args, cfg)
         except WiError as e:
             return {"content": [mcp.text_block(mcp.error_text(e))], "isError": True}
-        except Exception as e:                      # a bug here must not end the session's server
-            import sys
-            import traceback
-            traceback.print_exc(file=sys.stderr)
+        except Exception as e:                      # Keep browser content and arguments out of diagnostic logs.
             return {"content": [mcp.text_block(f"wi failed unexpectedly ({type(e).__name__}).")], "isError": True}
-        return {"content": [{"type": "text", "text": mcp.fenced("browser_" + name, content)}] if isinstance(content, str) else content, "isError": False}
+        if isinstance(content, str):
+            content = [{"type": "text", "text": mcp.fenced("browser_" + name, mcp.private_text(content))}]
+        return {"content": content, "isError": False}
 
 
 def check(env=None, wait=CALL_WAIT):

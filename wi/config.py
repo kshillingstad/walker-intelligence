@@ -12,6 +12,8 @@ AGENT_PATTERN = re.compile(r"[A-Za-z0-9 ._/*:=-]+")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 # An Ollama model as it is pulled (library or namespace/name, with or without a tag), and an image preset's name.
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}")
+HOST_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
+HOST_MODEL = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?")
 PRESET = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 APPROVAL_MODES = ("smart", "ask", "auto")  # Persistent modes only. "all" belongs to one open conversation.
 AGENT_ALLOW = ["docker ps*", "docker stats --no-stream*", "docker images*", "docker inspect*", "docker logs*", "docker port*",
@@ -69,15 +71,54 @@ def model_list(value, fallback):
     return list(dict.fromkeys(names)) or ([fallback] if MODEL.fullmatch(fallback) else [])
 
 
+def engine_hosts(value, local_port):
+    """Only explicitly configured loopback forwards. Drop ambiguous destinations, including both sides of a port collision."""
+    if not isinstance(value, dict) or len(value) > 8:
+        return {}
+
+    def label(text):
+        return isinstance(text, str) and 0 < len(text) <= 80 and text.isprintable() and text == text.strip()
+
+    def model(name):
+        return (isinstance(name, str) and len(name) <= 128 and HOST_MODEL.fullmatch(name)
+                and not re.search(r"[-:]cloud|:local$", name, re.IGNORECASE))
+
+    ports = [h.get("port") for h in value.values() if isinstance(h, dict)]
+    hosts = {}
+    for key, host in value.items():
+        if not (isinstance(key, str) and HOST_ID.fullmatch(key) and key != "local" and isinstance(host, dict)):
+            continue
+        backend = host.get("backend", "ollama")
+        if backend not in ("ollama", "llama.cpp") or host.keys() - {"label", "port", "models", "tool_models", "backend"}:
+            continue
+        port, name = host.get("port"), host.get("label", key)
+        if not (type(port) is int and 1024 <= port <= 65535 and port != local_port and ports.count(port) == 1 and label(name)):
+            continue
+        models, tools = host.get("models"), host.get("tool_models", [])
+        if not (isinstance(models, dict) and models and all(model(tag) and label(text) for tag, text in models.items())):
+            continue
+        if backend == "ollama" and len({tag.lower().removesuffix(":latest") for tag in models}) != len(models):
+            continue
+        if not (isinstance(tools, list) and all(isinstance(tag, str) and tag in models for tag in tools)):
+            continue
+        hosts[key] = {"label": name, "port": port, "models": models, "tool_models": list(dict.fromkeys(tools))}
+        if backend != "ollama":
+            hosts[key]["backend"] = backend
+    return hosts
+
+
 def preset_options(value):
     """Per preset: whether it can start from a reference picture ("init": as the picture to change; "edit": as -r, for an
-    instruction model; "": not at all), extra arguments for that case, its default strength, and how many words of a
+    instruction model; "": not at all), its menu label, extra arguments for that case, its default strength, and how many words of a
     description its text encoder reads. Only what is well-formed is kept; the rest takes wi.image's defaults."""
     out = {}
     for name, raw in (value.items() if isinstance(value, dict) else ()):
         if not (isinstance(name, str) and PRESET.fullmatch(name) and isinstance(raw, dict)):
             continue
         one, ref, strength, words = {}, raw.get("reference"), raw.get("strength"), raw.get("prompt_words")
+        label = raw.get("label")
+        if isinstance(label, str) and label.isprintable() and 0 < len(label.strip()) <= 40:
+            one["label"] = label.strip()
         if ref is False or ref in ("edit", "init"):
             one["reference"] = ref or ""
         if argv_list(raw.get("reference_args")):
@@ -113,6 +154,7 @@ def load(env=None):
     if env.get("WI_ENABLE") is not None:
         enabled = env["WI_ENABLE"].split(",")
     port = env.get("WI_OLLAMA_PORT") or data.get("ollama_port")
+    port = int(port) if re.fullmatch(r"[0-9]{1,5}", str(port)) and 0 < int(port) < 65536 else None
     socket = str(env.get("WI_EMBEDDING_SOCKET") or data.get("embedding_socket") or "")
     if socket and not os.path.isabs(socket):      # Home Manager gives a path relative to the runtime directory
         socket = os.path.join(env.get("XDG_RUNTIME_DIR") or "/nonexistent", socket)
@@ -123,7 +165,10 @@ def load(env=None):
         "enabled": [g for g in map(str.strip, argv_list(enabled)) if GLOB.fullmatch(g.removeprefix("!"))],
         "embedding_socket": socket,
         "tmux_enabled": data.get("tmux_enabled") is True,
-        "ollama_port": int(port) if str(port or "").isdigit() and 0 < int(port) < 65536 else None,
+        "tmux_index_enabled": data.get("tmux_index_enabled", True) is True,
+        "tmux_allow_reads": data.get("tmux_allow_reads") is True,
+        "index_sources": argv_list(data.get("index_sources")),
+        "ollama_port": port,
         "ollama_model": env.get("WI_OLLAMA_MODEL") or data.get("ollama_model") or "",
         # Ask the model for every question, not only with --think. It loads on the discrete GPU on demand.
         "ollama_auto": (env.get("WI_OLLAMA_AUTO") or str(data.get("ollama_auto", ""))).lower() in ("1", "true"),
@@ -195,6 +240,7 @@ def load(env=None):
         # is the default (and the only one the launcher and voice use); labels are what the app shows for them.
         "engine_models": model_list(data.get("engine_models"), str(data.get("agent_base_model") or env.get("WI_OLLAMA_MODEL") or data.get("ollama_model") or "")),
         "engine_model_labels": {k: v[:80] for k, v in labels.items() if isinstance(k, str) and MODEL.fullmatch(k) and isinstance(v, str)},
+        "engine_hosts": engine_hosts(data.get("engine_hosts"), port),
         "engine_keep_days": data["engine_keep_days"] if type(data.get("engine_keep_days")) is int and 1 <= data["engine_keep_days"] <= 3650 else 30,
         # Thinking before answering. Without it the model compared the wrong figures and reused an old picture prompt in the
         # test flows. With it, a tool offered with many optional arguments comes out as broken XML: see the image tool in mcp.py.

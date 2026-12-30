@@ -18,10 +18,17 @@ set `terminal.tmux.indexService` to its unit name, such as
 `tmux_enabled` to true, put tmux on PATH and run `wi tmux watch`.
 Restart the assistant and engine after changing the tool configuration.
 
-With this option on, **the local chat can read panes without asking**,
-including detached sessions on your local tmux server. This can include
-output from remote machines shown in a local terminal. Unattended errands
-and sandboxed workers have no tmux tools.
+The assistant asks before listing, reading or searching panes by default.
+Set `terminal.tmux.allowReads = true` to permit those reads automatically.
+This includes detached sessions, output from remote shells and chats
+connected to a private model host with tool access. Unattended errands and
+sandboxed workers have no tmux tools.
+
+Turn off **Terminal activity** in **Privacy and data** to pause the watcher
+without restarting the app. This clears the temporary index and pauses
+search. Direct pane reads and connected builds remain available. To keep
+the watcher disabled in your system configuration, set
+`terminal.tmux.index = false`.
 
 ```sh
 wi tmux list

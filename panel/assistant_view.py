@@ -22,7 +22,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango
 
 from panel import assistant_model as model
-from panel import theme
+from panel import pictures, theme
 from wi import config, engine
 from wi.result import WiError
 
@@ -289,24 +289,60 @@ class Picture:
         scale = min(1, limit[0] / max(1, texture.get_width()), limit[1] / max(1, texture.get_height()))
         view = Gtk.Picture(paintable=texture, can_shrink=True, content_fit=Gtk.ContentFit.CONTAIN)
         self.size = (max(1, int(texture.get_width() * scale)), max(1, int(texture.get_height() * scale)))
-        view.set_size_request(*self.size)
-        frame = Gtk.Fixed(halign=Gtk.Align.START)          # a Fixed gives its child exactly the size asked for
-        frame.put(view, 0, 0)
-        self.root.append(frame)
+        # Don't let the texture's natural size reserve a second thumbnail's worth of empty space.
+        frame = Gtk.Overlay(width_request=self.size[0], height_request=self.size[1])
+        frame.add_overlay(view)
+        self.enlarge = Gtk.Button(child=frame, halign=Gtk.Align.START, css_classes=["picture-button"],
+                                  tooltip_text="View image · F11 for fullscreen")
+        self.enlarge.set_cursor_from_name("zoom-in")
+        self.enlarge.connect("clicked", lambda _: win.preview.open(self))
+        self.root.append(self.enlarge)
         self.caption = text_label(item.get("caption") or "", "muted", visible=bool(item.get("caption")) and not self.small)
         self.root.append(self.caption)
-        row = Gtk.Box(spacing=6)
+        row, actions = Gtk.Box(spacing=2), column(2)
+        self.copy_button = button("Copy image", self.copy_image, "quiet", "Copy full-size pixels to the desktop clipboard")
+        self.browser_button = button("Open in browser", lambda: self.external(True), "quiet", "Share this file with your browser")
+        row.append(self.copy_button)
+        row.append(self.browser_button)
+        more = Gtk.MenuButton(popover=Gtk.Popover(child=actions), tooltip_text="More image actions", css_classes=["round"])
+        face(more, "view-more-symbolic", "⋯")
+        row.append(more)
         self.buttons = {"folder": button("Open folder", lambda: win.open_folder(self.item), tip="Where the picture is saved"),
-                        "path": button("Copy path", lambda: win.copy(self.item.get("saved") or self.item["path"]))}
+                        "path": button("Copy path", lambda: win.copy(self.item.get("saved") or self.item["path"])),
+                        "viewer": button("Open in image viewer", lambda: self.external(False))}
         if self.small:
             self.buttons["reference"] = button("Use as reference", lambda: win.use_reference(self.item["path"]),
                                                tip="Make a picture from this attachment in image mode")
+            self.buttons["reference"].add_css_class("quiet")
+            row.insert_child_after(self.buttons["reference"], self.copy_button)
         if item["comfy"]:
             self.buttons["comfy"] = button("Open ComfyUI", win.open_comfy)
-        for w in self.buttons.values():
-            w.add_css_class("quiet")
-            row.append(w)
+        for key, w in self.buttons.items():
+            if key != "reference":
+                w.add_css_class("flat")
+                w.get_child().set_xalign(0)
+                w.connect("clicked", lambda _: more.popdown())
+                actions.append(w)
         self.root.append(row)
+
+    def external(self, browser):
+        if self.win.app.fake or self.win.app.testing:
+            return self.win.say("External apps are disabled in the demo.")
+
+        def done(_, error):
+            if self.win.preview.picture is self:
+                self.win.preview.status.set_text(error.message if error else "Opened in browser")
+            else:
+                self.win.say(error.message if error else "")
+        self.win.work(lambda: pictures.open_external(self.item, browser), done)
+
+    def copy_image(self):
+        def done(texture, error):
+            if error:
+                self.win.say(error.message)
+            else:
+                self.win.copy_image(texture)
+        self.win.work(lambda: pictures.original(self.item), done)
 
     def update(self, item):
         self.item = item
@@ -322,7 +358,7 @@ class Permission:
 
     A work request says its task, what it reads, where results go and its model, LOCAL or REMOTE. A remote one is a
     card of its own colour with the line that it leaves this device and two answers besides Deny: "Run locally instead"
-    and "Send to …", the only thing in the window that sends anything off this device. A picture request shows the
+    and "Send to …". Web requests have their own chat-scoped controls. A picture request shows the
     words it would use in a field the user can change, with the preset and the shape."""
     OUTCOME = {"sending": "Answering…", "allowed": "Allowed", "denied": "Denied", "gone": "No longer waiting"}
 
@@ -332,6 +368,7 @@ class Permission:
         work, image = item.get("work"), item.get("image")
         self.remote = bool(work and work["remote"])
         self.tmux = item["class"] == "tmux.build"
+        self.web, self.site = item.get("web", False), item.get("site", "")
         self.target = dict(item["tmux"]) if item.get("tmux") else None
         self.card.add_css_class("card")
         self.card.add_css_class("leaving" if self.remote else "permission")
@@ -340,6 +377,10 @@ class Permission:
         details = column(6)
         self.what = text_label("Make an image" if image else item["text"], "heading")
         details.append(self.what)
+        if self.web:
+            scope = (f"Trust applies to direct page opens on {self.site} in this chat only. Sites can redirect."
+                     if self.site else "Your browser may be signed in. This permission applies once.")
+            details.append(text_label(scope, "muted"))
         self.facts, self.leaves, self.local, self.prompt = [], None, None, None
         if self.target:
             details.append(text_label(f"Pane {self.target['pane']}  ·  {self.target['cwd']}", "muted"))
@@ -369,9 +410,14 @@ class Permission:
                                        tooltip_text="The words the picture is made from. Change them and the picture is made from yours.")
             field.add_css_class("field")
             details.append(field)
-            names = win.presets["names"]
-            self.preset, self.shape, menus = Gtk.DropDown.new_from_strings(names), Gtk.DropDown.new_from_strings(model.shape_names()), Gtk.Box(spacing=8)
-            want = image["preset"] if image["preset"] in names else win.presets["default"]
+            # The composer can reload settings while this card is up. Keep its original menu mapping.
+            names = self.preset_names = tuple(win.presets["names"])
+            self.preset = Gtk.DropDown.new_from_strings(model.preset_labels(win.presets))
+            self.preset.set_tooltip_text("Choose the image model for this picture")
+            self.shape, menus = Gtk.DropDown.new_from_strings(model.shape_names()), Gtk.Box(spacing=8)
+            want = model.image_preset(win.presets, image["preset"], reference=image["reference"], strength=image.get("strength"))
+            if want not in names:
+                want = win.presets["default"]
             self.first = (names.index(want) if want in names else 0, model.shape_names().index(image["size"] or "auto"))
             self.preset.set_selected(self.first[0])
             self.shape.set_selected(self.first[1])
@@ -394,10 +440,16 @@ class Permission:
             self.local = button("Run locally instead", lambda: win.run_local(item["id"]), tip="Nothing is sent: the same task is done on this device")
             self.allow = self.send = button(f"Send to {work['label']}", lambda: win.send_remote(item["id"]), "destructive-action",
                                             "Sends the task and the files it reads off this device. Only this button does.")
+        elif self.web:
+            self.allow = button("Allow once", self.accept, "suggested-action", "Alt+A")
         else:
             self.allow = button("Run here" if work else "Make it" if image else "Allow", self.accept, "suggested-action", "Alt+A")
-        self.always = button("Always in this chat", lambda: win.answer(item["id"], True, always=True), "quiet",
-                             "Requests of this kind run without asking until the window closes")
+        if self.site:
+            self.always = button("Trust site in this chat", lambda: win.answer(item["id"], True, site=self.site),
+                                 "quiet", f"Allow direct opens on {self.site} until revoked or disconnected")
+        else:
+            self.always = button("Always in this chat", lambda: win.answer(item["id"], True, always=True), "quiet",
+                                 "Requests of this kind run without asking until the window closes")
         if image:
             self.prompt.get_buffer().connect("changed", self.prompt_changed)
             self.preset.connect("notify::selected", self.prompt_changed)
@@ -421,7 +473,7 @@ class Permission:
 
     def edited(self):
         """(words, preset, shape, whether any of them differs from what the model asked for), of a picture card."""
-        buffer, names = self.prompt.get_buffer(), self.win.presets["names"]
+        buffer, names = self.prompt.get_buffer(), self.preset_names
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False).strip()
         at = (self.preset.get_selected(), self.shape.get_selected())
         return (text, names[at[0]] if at[0] < len(names) else None, model.shape_names()[at[1]] if at[1] < 4 else "auto",
@@ -449,7 +501,7 @@ class Permission:
             self.what.set_text(item["text"])
         say(self.words, item["line"] if auto and self.state == "allowed" else
             f"{self.OUTCOME.get(self.state, '')} · {item['text']}")
-        self.always.set_visible(item["class"] in model.ALWAYS)
+        self.always.set_visible(bool(self.site and self.site == item.get("site")) or item["class"] in model.ALWAYS)
         self.row.set_visible(waiting)
 
 
@@ -547,6 +599,46 @@ class Again:
 MAKERS = {"text": Text, "user": User, "tool": Tool, "work": Work, "thought": Thought, "image": Picture, "permission": Permission, "again": Again, "check": Check}
 
 
+class HostDialog(Gtk.Window):
+    """Authorize one model on one machine for one conversation. Cancel has initial focus."""
+
+    def __init__(self, win, selected, accept, *, sending=False, again=False):
+        super().__init__(title="Connect to a model", transient_for=win.win, modal=True, destroy_with_parent=True,
+                         default_width=510, resizable=False, css_classes=["assistant"])
+        root = column(12, margin_top=20, margin_bottom=20, margin_start=22, margin_end=22)
+        self.set_child(root)
+        host = selected["host_label"]
+        root.append(text_label(f"Connect this chat to {host}?", "heading", max_width_chars=44))
+        root.append(text_label(f"{selected['name']}  ·  127.0.0.1:{selected['port']}", "mono", max_width_chars=50))
+        shared = ("Ask again sends the selected question and available attachments to a new chat. " if again else
+                  "This host can receive the whole conversation, including earlier messages and tool results. ")
+        root.append(text_label(shared + "Messages, attachments, picture checks, file and project paths, platform and "
+                               "date can leave this device. The host may keep logs.", max_width_chars=54))
+        tools = ("This model uses your usual tool permissions. Your instructions and tool results, including "
+                 "automatic lookups, can go to the host." if selected["tools"] else "Chat only. This model cannot use tools.")
+        root.append(text_label(tools, "banner", max_width_chars=52))
+        root.append(text_label("Applies to this chat until you switch models or close the app.", "muted", max_width_chars=54))
+
+        def finish(connect=False):
+            if win.host_dialog is self:
+                win.host_dialog = None
+                self.destroy()
+                if connect:
+                    accept()
+
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        self.cancel = button("Cancel", finish)
+        self.confirm = button("Connect and send" if sending else "Connect", lambda: finish(True), "suggested-action")
+        buttons.append(self.cancel)
+        buttons.append(self.confirm)
+        root.append(buttons)
+        self.connect("close-request", lambda *_: finish() or True)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _, key, *_args: key == Gdk.KEY_Escape and (finish() or True))
+        self.add_controller(keys)
+        self.set_focus(self.cancel)
+
+
 class Window:
     def __init__(self, app, backend, clock=time.time, debug=False):
         self.app, self.backend, self.clock, self.debug = app, backend, clock, debug
@@ -556,14 +648,17 @@ class Window:
         self.loads = self.searches = 0
         self.listing = self.stale = self.filling = self.refreshing = self.redraw = False
         self.chips, self.textures, self.voice, self.stick, self.popup = [], {}, "idle", True, None
+        self.pasting, self.paste_path = None, None
         self.sent_at, self.first_text, self.copied, self.closed = None, None, "", False
         self.models, self.choice, self.switching, self.picks = [], None, False, {}       # the choice lasts as long as this window
+        self.host_dialog, self.host_grants, self.draft_host = None, {}, None
         self.opened, self.kept = set(), 0                         # tool steps the user opened; where they scrolled to
         # Image mode, its preset and shape last as long as the window; so do "allow everything" and "allow always".
         self.image_mode, self.presets, self.preset, self.shape = False, {"names": [], "default": "", "strength": {}}, None, "auto"
-        self.jobs, self.shots = [], []                            # sends in flight, each its conversation's; screenshots used as references
+        self.jobs, self.shots = [], []                            # sends in flight, each its conversation's; temporary image references
         self.approval, self.all_in, self.always, self.review = "ask", None, set(), False
         self.tmux_links = model.TmuxLinks()
+        self.web_links = model.WebLinks()
         self.settings_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="assistant-settings")
         self.settings_loaded = False
         self.pending, self.scroll_pending = None, False
@@ -594,6 +689,8 @@ class Window:
         frame.connect("get-child-position", self.position_pane)
         root.append(frame)
         self.build_overlays()
+        self.preview = pictures.Preview(self)
+        self.privacy_dialog = None
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.key)
         self.win.add_controller(keys)
@@ -668,8 +765,14 @@ class Window:
                                           "muted", max_width_chars=38, margin_start=12, margin_end=12, margin_bottom=6))
                 choices.append(Gtk.Separator())
             choices.append(w)
-        choices.append(text_label("Remote work, browser clicks and typing, and new tmux connections still ask.",
+        choices.append(text_label("Web access needs permission in each chat. Remote work, typing, clicks and new tmux connections still ask.",
                                   "muted", max_width_chars=38, margin_start=12, margin_end=12))
+        self.auto_web = button("Allow web in Auto for this chat", self.allow_auto_web, "flat")
+        self.auto_web.get_child().set_xalign(0)
+        self.auto_scope = text_label("Allows plain public HTTPS addresses and reading the current page, even in the background. Searches and other tabs still ask.",
+                                     "muted", max_width_chars=38, margin_start=12, margin_end=12)
+        choices.append(self.auto_web)
+        choices.append(self.auto_scope)
         self.reviewing = Gtk.CheckButton(label="Review picture prompts", tooltip_text="Show the words before the assistant makes a picture, to change them or say no")
         self.reviewing.set_margin_start(8)
         self.reviewing.connect("toggled", lambda b: self.set_review(b.get_active()))
@@ -678,6 +781,9 @@ class Window:
         self.capable = button("What can it do?  (F1)", lambda: (self.approve.popdown(), self.key_capabilities()), "flat")
         self.capable.get_child().set_xalign(0)
         choices.append(self.capable)
+        self.privacy = button("Privacy and data", self.show_privacy, "flat")
+        self.privacy.get_child().set_xalign(0)
+        choices.append(self.privacy)
         self.help = button("?", self.key_shortcuts, "round", "Keys (Ctrl+/)")
         head.append(self.title)
         head.append(self.approve)
@@ -693,12 +799,25 @@ class Window:
         self.remote.append(self.remote_text)
         self.remote.append(self.back)
         pane.append(self.remote)
+        self.host_banner = Gtk.Box(spacing=10, visible=False, css_classes=["banner"])
+        self.host_name = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.host_connect = button("Connect", self.reconnect_host)
+        self.host_local = button("Use this device", self.use_device, tip="Keep this chat and switch back to an on-device model")
+        for widget in (self.host_name, self.host_connect, self.host_local):
+            self.host_banner.append(widget)
+        pane.append(self.host_banner)
         self.tmux_banner = Gtk.Box(spacing=10, visible=False, css_classes=["banner"])
         self.tmux_name = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         self.disconnect = button("Disconnect", self.disconnect_tmux, tip="Require a new connection for future commands. Running builds continue.")
         self.tmux_banner.append(self.tmux_name)
         self.tmux_banner.append(self.disconnect)
         pane.append(self.tmux_banner)
+        self.web_banner = Gtk.Box(spacing=10, visible=False, css_classes=["banner"])
+        self.web_name = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        self.revoke_web = button("Revoke web access", self.disconnect_web, tip="Ask before the next web request in this chat")
+        self.web_banner.append(self.web_name)
+        self.web_banner.append(self.revoke_web)
+        pane.append(self.web_banner)
         self.banner = Gtk.Box(spacing=10)
         self.banner.add_css_class("banner")
         self.banner_text = text_label(hexpand=True)
@@ -776,9 +895,10 @@ class Window:
         self.chiprow = Gtk.Box(spacing=6)
         self.chipbox = Gtk.ScrolledWindow(child=self.chiprow, visible=False, vscrollbar_policy=Gtk.PolicyType.NEVER)
         box.append(self.chipbox)
-        # Image mode's own row: the preset, the shape and, with a reference, how far to move from it.
+        # The image model takes the chat model's place in the toolbar. Keep its controls above the prompt.
         self.imagerow, self.refrow = Gtk.Box(spacing=8, visible=False), Gtk.Box(spacing=8, visible=False, hexpand=True)
-        self.preset_menu, self.shape_menu = Gtk.DropDown(tooltip_text="The image preset"), Gtk.DropDown.new_from_strings(model.shape_names())
+        self.preset_menu, self.shape_menu = Gtk.DropDown(tooltip_text="Choose an image model", visible=False), Gtk.DropDown.new_from_strings(model.shape_names())
+        self.preset_menu.add_css_class("image-picker")
         self.shape_menu.set_tooltip_text("The picture's shape; auto follows the reference, else square")
         self.preset_menu.connect("notify::selected", lambda *_: self.chose_preset())
         self.shape_menu.connect("notify::selected", lambda d, _: setattr(self, "shape", model.shape_names()[d.get_selected()]) if d.get_selected() < 4 else None)
@@ -796,7 +916,7 @@ class Window:
             self.refrow.append(w)
         self.keep = Gtk.ToggleButton(label="Keep seed", sensitive=False,
                                      tooltip_text="Make the next picture from the same seed as the one chosen in the strip, so only your words change it")
-        for w in (self.preset_menu, self.shape_menu, self.keep, self.refrow):
+        for w in (self.shape_menu, self.keep, self.refrow):
             w.add_css_class("quiet")
             self.imagerow.append(w)
         # The refine strip: every picture made in this conversation, oldest first. A click loads its request back.
@@ -813,9 +933,10 @@ class Window:
         self.attach = Gtk.MenuButton(tooltip_text="Attach a picture or a document", valign=Gtk.Align.END, popover=Gtk.Popover(child=choices))
         self.attach.add_css_class("round")
         face(self.attach, "list-add-symbolic", "+")
-        for title, fn in (("Choose a file…", self.choose), ("Screenshot region", self.screenshot)):
+        for title, fn in (("Choose a file…", self.choose), ("Paste image (Ctrl+V)", self.paste_image), ("Screenshot region", self.screenshot)):
             choices.append(button(title, lambda fn=fn: (self.attach.popdown(), fn()), "flat"))
         self.entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False, top_margin=6, bottom_margin=6, left_margin=4, right_margin=4)
+        self.entry.connect("paste-clipboard", self.paste_image)
         self.buffer = self.entry.get_buffer()
         typed = Gtk.EventControllerKey()
         typed.connect("key-pressed", self.typed)
@@ -828,7 +949,9 @@ class Window:
         over = Gtk.Overlay(child=scroll, hexpand=True)
         over.add_overlay(self.placeholder)
         self.model_choices = column(2)
-        self.picker = Gtk.MenuButton(tooltip_text="The model that answers", popover=Gtk.Popover(child=self.model_choices), visible=False)
+        models = Gtk.ScrolledWindow(child=self.model_choices, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    max_content_height=400, propagate_natural_height=True, propagate_natural_width=True)
+        self.picker = Gtk.MenuButton(tooltip_text="Choose a host and model for this chat", popover=Gtk.Popover(child=models), visible=False)
         self.picker.add_css_class("quiet")
         self.picker.connect("notify::active", lambda b, _: b.get_active() and self.load_models())      # a model pulled since shows
         self.work_choices = column(2)
@@ -846,7 +969,7 @@ class Window:
         box.append(over)
         self.go.add_css_class("suggested-action")
         self.stop.add_css_class("destructive-action")
-        for w in (self.attach, self.imaging, self.picker, self.worker, Gtk.Box(hexpand=True), self.mic, self.stop, self.go):
+        for w in (self.attach, self.imaging, self.picker, self.worker, self.preset_menu, Gtk.Box(hexpand=True), self.mic, self.stop, self.go):
             w.set_valign(Gtk.Align.CENTER)
             line.append(w)
         box.append(line)
@@ -969,11 +1092,21 @@ class Window:
         self.note.set_text(model.one_line(text, 300))
         self.note.set_visible(bool(text))
 
+    def show_privacy(self):
+        self.approve.popdown()
+        if self.app.fake or self.app.testing:
+            return self.say("Data controls are disabled in the demo.")
+        from panel import privacy_controls
+        privacy_controls.show(self)
+
+    def copy_image(self, texture):
+        return self.copy(texture, "Image copied")
+
     def copy(self, text, notice="Copied"):
         if not self.win.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(text)):
             self.say("Could not copy to the clipboard.")
-            return
-        self.copied = text
+            return False
+        self.copied = text if isinstance(text, str) else ""
         self.copy_notice.set_text(notice)
         self.copy_notice.set_visible(True)
         if self.copy_timeout:
@@ -985,6 +1118,7 @@ class Window:
             return False
 
         self.copy_timeout = GLib.timeout_add(1400, hide)
+        return True
 
     def picture(self, path, done):
         """`done(texture or None, reason)`: at once for a picture read before, else when a worker has decoded it."""
@@ -1017,7 +1151,7 @@ class Window:
     def open_folder(self, item):
         """The folder of the saved picture, with it selected where the file manager can; the engine's copy only when
         the saved one is not known or gone."""
-        self.launch("folder", item.get("saved") or item["path"], item["path"])
+        self.launch("folder", item.get("saved") or item["path"], item.get("cache") or item["path"])
 
     def open_comfy(self):
         self.say("Opening ComfyUI…")
@@ -1044,6 +1178,9 @@ class Window:
         self.state = state
         if state != "up":
             self.tmux_links.clear()
+            self.web_links.clear()
+        if state in ("paused", "down"):
+            self.host_grants.clear()
         self.banner.set_visible(state != "up" and bool(detail or STATES.get(state)))
         self.banner_text.set_text(detail or STATES.get(state, ""))
         self.start.set_visible(state == "down")
@@ -1054,12 +1191,19 @@ class Window:
         busy = self.busy()
         self.stop.set_visible(busy and (bool(self.current) or self.making))
         self.go.set_visible(not busy)
-        self.go.set_sensitive(self.state != "paused")
+        self.go.set_sensitive(self.state != "paused" and not self.pasting)
         self.more.set_visible(bool(self.current and self.session(self.current)))
         found = self.session(self.current) if self.current else None
         self.title.set_text(model.title_text(found) if found else "New chat" if not self.current else "Loading…")
-        named = model.current_model(self.models, found, self.choice)
-        self.picker.set_visible(len(self.models) > 1 and bool(named))
+        named = self.chat_model(self.current)
+        self.host_banner.set_visible(bool(named.get("host")))
+        if named.get("host"):
+            connected = bool(self.host_args(self.current))
+            say(self.host_name, model.menu_text(named) + ("" if connected else "  ·  disconnected"))
+            self.host_connect.set_visible(not connected)
+            self.host_connect.set_sensitive(named.get("available", False) and self.state != "paused" and not self.switching)
+            self.host_local.set_sensitive(not busy and not self.switching and self.state != "paused")
+        self.picker.set_visible(not self.image_mode and bool(named) and (len(self.models) > 1 or bool(named.get("host"))))
         self.picker.set_label(model.label_text(named) if named else "")
         self.picker.set_sensitive(not busy and not self.switching and self.state != "paused")
         mode = self.mode_of(self.current)
@@ -1076,19 +1220,27 @@ class Window:
         self.tmux_banner.set_visible(bool(link))
         if link:
             say(self.tmux_name, f"tmux connected  ·  {link[1]}  ·  Shell access")
+        auto_web = self.current in self.web_links.auto
+        sites = sorted(self.web_links.sites.get(self.current, ()))
+        self.auto_web.set_visible(bool(self.current and self.uses_tools() and mode == "auto" and not auto_web and self.state == "up"))
+        self.auto_scope.set_visible(self.auto_web.get_visible())
+        self.web_banner.set_visible(bool(sites or auto_web))
+        if auto_web or sites:
+            say(self.web_name, "Web access  ·  " + ("Auto in this chat" if auto_web else ", ".join(sites)))
         self.attach.set_sensitive(self.state != "paused")
         self.mic.set_sensitive(self.voice == "listening" or (self.voice == "idle" and self.state != "paused"))
         self.worker.set_sensitive(self.state != "paused")
         self.imaging.set_sensitive(self.state != "paused")
         self.imagerow.set_visible(self.image_mode)
-        self.preset_menu.set_visible(bool(self.presets["names"]))
+        self.preset_menu.set_visible(self.image_mode and bool(self.presets["names"]))
+        self.preset_menu.set_sensitive(self.state != "paused")
         self.attach.set_tooltip_text("Choose a reference picture" if self.image_mode else "Attach a picture or a document")
         self.refrow.set_visible(self.image_mode and bool(self.chips) and self.presets["strength"].get(self.preset) is not None)
         self.strip.set_visible(self.image_mode and bool(self.found_versions))
         self.keep.set_sensitive(self.seed is not None)
         self.keep.set_label(f"Keep seed {self.seed}" if self.seed is not None else "Keep seed")
         chosen = self.work_now()
-        self.worker.set_visible(len(self.work_models) > 1 and bool(chosen))
+        self.worker.set_visible(not self.image_mode and self.uses_tools() and len(self.work_models) > 1 and bool(chosen))
         self.worker.set_label(("Work: " + model.label_text(chosen) + ("  ·  remote" if chosen.get("remote") else "")) if chosen else "")
         (self.worker.add_css_class if chosen and chosen.get("remote") else self.worker.remove_css_class)("remote")
         for name, w in self.work_picks.items():
@@ -1118,8 +1270,10 @@ class Window:
                 return
             self.presets = result[1]
             names = self.presets["names"]
-            want = self.preset if self.preset in names else self.presets["default"] or (names[0] if names else None)
-            self.preset_menu.set_model(Gtk.StringList.new(names))
+            want = model.image_preset(self.presets, self.preset)
+            if want not in names:
+                want = self.presets["default"] or (names[0] if names else None)
+            self.preset_menu.set_model(Gtk.StringList.new(model.preset_labels(self.presets)))
             if want in names:
                 self.preset_menu.set_selected(names.index(want))
             self.chose_preset()
@@ -1130,6 +1284,9 @@ class Window:
         if on and (len(self.chips) > 1 or any(c.get("kind") == "document" for c in self.chips)):
             self.imaging.set_active(False)
             return self.say("Image mode takes one picture. Remove the other attachments first.")
+        if on and any(c.get("mime") == "image/gif" for c in self.chips):
+            self.imaging.set_active(False)
+            return self.say(model.GIF_REFERENCE)
         self.image_mode = bool(on)
         if self.imaging.get_active() != self.image_mode:
             return self.imaging.set_active(self.image_mode)
@@ -1140,10 +1297,9 @@ class Window:
 
     def chose_preset(self):
         names, at = self.presets["names"], self.preset_menu.get_selected()
-        if at < len(names):
-            self.preset = names[at]
-            if (strength := self.presets["strength"].get(self.preset)) is not None:
-                self.strength.set_value(strength)
+        self.preset = names[at] if at < len(names) else None
+        if (strength := self.presets["strength"].get(self.preset)) is not None:
+            self.strength.set_value(strength)
         self.controls()
 
     def mode_of(self, ident):
@@ -1167,13 +1323,17 @@ class Window:
             if not self.current:
                 return
             self.all_in = self.current
+            self.web_links.auto.discard(self.current)
         elif mode in config.APPROVAL_MODES:
             self.approval, self.all_in = mode, None
+            if mode != "auto":
+                self.web_links.auto.clear()
             if mode == "ask":
                 self.always.clear()
                 self.tmux_links.clear()
-                self.fill()
+                self.web_links.clear()
             self.save_setting(self.backend.set_approval, mode)
+        self.fill()
         self.controls()
         self.consider()
 
@@ -1188,7 +1348,7 @@ class Window:
 
     def on_screen(self, ident):
         """A Wayland compositor can suspend a window on a hidden workspace without GTK hiding it."""
-        return bool(ident) and ident == self.current and (
+        return bool(ident) and ident == self.current and not self.preview.picture and not self.privacy_dialog and not self.host_dialog and (
             (self.win.get_visible() and not self.win.is_suspended()) or getattr(self.app, "hidden", False))
 
     def visibility_changed(self, *_):
@@ -1207,12 +1367,14 @@ class Window:
         if self.state != "up" or not self.client:
             return
         for p in list(self.perms.waiting()):
+            if self.host_args(p.get("session")) is None:
+                continue
             if self.pending and self.pending.ident == p["id"] and self.pending.prompt is not None and self.pending.edited()[-1]:
                 continue  # A change of mode must not approve the original prompt over an edit in progress.
             if any(j["id"] == p.get("session") and j["progress"].startswith("Checking") for j in self.jobs):
                 continue                                        # the picture check itself refuses any tool requests
             if p["state"] == "waiting" and (why := model.decide(p, self.mode_of(p.get("session")), self.always, self.review,
-                                                               self.local_ok, self.tmux_links)):
+                                                               self.local_ok, self.tmux_links, self.web_links)):
                 if why == "safe" and not self.on_screen(p.get("session")) and p.get("tool") != "wi_image":
                     continue                                    # out of sight, nothing changes on the desktop unasked: it waits to be opened
                 if why == "local":                              # the choice on a remote card is good for one run
@@ -1228,8 +1390,20 @@ class Window:
         return False
 
     def send_remote(self, request):
-        """The click on “Send to …”: the one way anything leaves this device from here."""
+        """The click on “Send to …” explicitly hands the task to a remote work model."""
         self.answer(request, True, send=True)
+
+    def allow_auto_web(self):
+        self.approve.popdown()
+        if self.current and self.mode_of(self.current) == "auto" and self.state == "up":
+            self.web_links.auto.add(self.current)
+            self.mark(self.current)
+            self.consider()
+
+    def disconnect_web(self):
+        self.web_links.disconnect(self.current)
+        self.mark(self.current)
+        self.say("Web access revoked. This chat will ask again.")
 
     def disconnect_tmux(self):
         self.tmux_links.disconnect(self.current)
@@ -1275,20 +1449,78 @@ class Window:
         """Try again: the same words, preset, shape and reference; a new seed, so a new picture."""
         if self.busy() or self.state == "paused" or not self.current:
             return
+        if self.host_args(self.current) is None:
+            return self.reconnect_host(lambda: self.retry(request))
         ref = request.get("ref")
         chips = [{"path": ref, "name": model.one_line(os.path.basename(ref), 60), "kind": "image", "ours": False}] if ref else []
-        self.post(request["text"], chips, picture={"preset": request.get("preset"), "size": request.get("size"), "strength": request.get("strength")})
+        preset = model.image_preset(self.presets, request.get("preset"))
+        self.post(request["text"], chips, picture={"preset": preset, "size": request.get("size"), "strength": request.get("strength")})
 
     def use_reference(self, path):
-        """Use a picture from this chat without clearing an unrelated draft or its documents."""
-        self.set_image_mode(True)
-        if self.image_mode:
-            self.attach_file(path)
+        """Check the picture before switching modes, leaving the draft alone on failure."""
+        self.attach_file(path, as_reference=True)
 
     # -- models
 
+    def chat_model(self, ident):
+        found = self.session(ident) if ident else None
+        return model.current_model(self.models, found, None if ident else self.draft_host or self.choice) or {}
+
+    def uses_tools(self):
+        current = self.chat_model(self.current)
+        return not current.get("host") or current.get("tools", False)
+
+    def host_args(self, ident):
+        """Client arguments for this chat. None means it needs an explicit connection first."""
+        selected = self.chat_model(ident)
+        if not selected.get("host"):
+            return {}
+        if (token := self.host_grants.get(ident)) and token == (selected["name"], selected.get("port")):
+            return {"confirmed_host": token}
+        return None
+
+    def confirm_host(self, selected, then, *, sending=False, again=False):
+        if self.host_dialog or not selected.get("host"):
+            return
+        if not selected.get("available"):
+            return self.say("That model is unavailable. Check the host connection or choose another model.")
+        convo, client, previous = self.convo, self.client, self.chat_model(self.current).get("name")
+
+        def accepted():
+            if self.closed or convo is not self.convo or self.state == "paused" or client is not self.client:
+                return
+            if selected not in self.models or previous != self.chat_model(self.current).get("name"):
+                return self.say("The model changed. Choose it again to connect.")
+            then((selected["name"], selected["port"]))
+
+        self.host_dialog = HostDialog(self, selected, accepted, sending=sending, again=again)
+        if not getattr(self.app, "hidden", False):
+            self.host_dialog.present()
+
+    def reconnect_host(self, send=None):
+        """An engine may remember the conversation's host. It never remembers the user's approval."""
+        def connect(token):
+            self.host_grants[self.current] = token
+            self.controls()
+            if send:
+                send()
+            self.consider()
+        self.confirm_host(self.chat_model(self.current), connect, sending=bool(send))
+
+    def use_device(self):
+        """Revoke immediately, even when the local model cannot be loaded."""
+        self.host_grants.pop(self.current, None)
+        self.controls()
+        if not self.current:
+            self.draft_host = None
+            return self.controls()
+        local = next((m for m in self.models if not m.get("host") and m.get("available")), None)
+        if local:
+            return self.pick(local["name"])
+        self.say("Disconnected. No on-device model is available.")
+
     def load_models(self):
-        """The model menu's entries: from the engine when it is there, else from the configuration and the local Ollama."""
+        """Refresh local and configured host availability whenever the picker opens."""
         source = self.client or self.backend
 
         def done(models, error):
@@ -1297,9 +1529,16 @@ class Window:
             self.models, self.picks = models, {}
             while child := self.model_choices.get_first_child():
                 self.model_choices.remove(child)
+            grouped, group = any(m.get("host") for m in models), ""
             for m in models:
+                if grouped and m.get("host", "local") != group:
+                    group = m.get("host", "local")
+                    self.model_choices.append(text_label(m.get("host_label", "On this device"), "muted",
+                                                        margin_start=12, margin_top=6, max_width_chars=38))
                 self.picks[m["name"]] = button(model.menu_text(m), lambda m=m: self.pick(m["name"]), "flat")
                 self.picks[m["name"]].set_sensitive(bool(m.get("available")))
+                self.picks[m["name"]].get_child().set_xalign(0)
+                self.picks[m["name"]].set_tooltip_text(m["name"])
                 self.model_choices.append(self.picks[m["name"]])
             self.fill()
             self.draw()
@@ -1337,16 +1576,34 @@ class Window:
         self.work_choice.pop(self.current, None)
         self.controls()
 
-    def pick(self, name):
-        """Choose a model: the open conversation answers with it from its next message on (a note says so), and new
-        conversations in this window start on it. Ollama swaps the models when that message is sent."""
+    def pick(self, name, token=None):
+        """Local choices persist across chats. A host connection is granted to one chat only."""
         self.picker.popdown()
         client, ident, found = self.client, self.current, self.session(self.current)
-        if not any(m["name"] == name and m.get("available") for m in self.models):
+        selected = next((m for m in self.models if m["name"] == name and m.get("available")), None)
+        if not selected or self.busy() or self.switching or self.state == "paused":
             return
-        self.choice = name
-        if not (client and found) or found.get("model") == name or self.busy() or self.switching:
-            return self.controls()
+        if ident and not (client and found):
+            return self.say("Wait for this chat to load before switching models.")
+        if selected.get("host"):
+            if found and found.get("kind") == "errand":
+                return self.say("Errands run on this device. Choose a host in a new chat.")
+            if self.chat_model(ident).get("name") == name and self.host_args(ident):
+                return
+            if not token:
+                return self.confirm_host(selected, lambda grant: self.pick(name, grant))
+        else:
+            self.choice = name
+
+        def remember():
+            self.host_grants.pop(ident, None)
+            if token:
+                self.host_grants[ident] = token
+            if not ident:
+                self.draft_host = name if token else None
+        if not ident or found.get("model") == name:
+            remember()
+            return self.draw()
         self.switching = True
         self.controls()
 
@@ -1354,13 +1611,15 @@ class Window:
             self.switching = False
             if error:
                 self.say(f"{error.message} {error.hint}".strip())
-            else:
+            elif self.client is client:
+                remember()
                 for s in self.sessions + self.found:
                     if s["id"] == ident:
                         s.update(result)
             self.fill()
             self.draw()
-        self.work(lambda: client.switch_model(ident, name), done)
+        route = {"confirmed_host": token} if token else {}
+        self.work(lambda: client.switch_model(ident, name, **route), done)
 
     def connect(self, start=False, then=None):
         """Find the running engine, or start it when asked, and read its events from then on. `then(error)` is
@@ -1397,6 +1656,7 @@ class Window:
         """Attach to this engine: one reader for its events (those of a client that was replaced are dropped), the list
         and the open conversation read again. After a restart underneath, a short line says so."""
         self.tmux_links.clear()
+        self.web_links.clear()
         self.client, self.identity, self.wait, self.retry_at = client, identity, 2, 0
         self.set_state("up")
         self.load_models()
@@ -1415,6 +1675,8 @@ class Window:
         if self.client:
             self.client.close()
         self.tmux_links.clear()
+        self.web_links.clear()
+        self.host_grants.clear()
         self.client, self.running, self.remote_runs, self.resynced = None, set(), {}, True
         self.controls()
         self.fill()
@@ -1442,6 +1704,8 @@ class Window:
         less and less often (after 2 s at first, then up to every 30 s). And an engine that was restarted underneath
         the window (another process, another port) is seen here by its identity and attached to again, long before
         the old event stream gives up."""
+        if self.privacy_dialog:
+            return True
         idle = self.state == "down" and not self.client and not self.connecting
         look, client = idle and time.monotonic() >= self.retry_at, self.client
 
@@ -1451,6 +1715,8 @@ class Window:
             return paused, look and now is not None and self.backend.running(), now
 
         def done(result, error):
+            if self.privacy_dialog:
+                return
             paused, started, now = result or (None, False, None)
             if paused is True and self.state != "paused":
                 self.lost()
@@ -1508,7 +1774,7 @@ class Window:
             self.consider()
             self.mark(ident)
         elif kind == "retry" and ident == self.current:
-            self.say(f"The local model is not answering; trying again ({event.get('attempt')}).")
+            self.say(f"The model isn’t answering. Trying again ({event.get('attempt')}).")
         elif kind in ("step", "delta", "part") and ident == self.current:
             if kind == "delta" and self.first_text is None and self.sent_at is not None:
                 self.first_text = time.monotonic() - self.sent_at
@@ -1591,6 +1857,8 @@ class Window:
         tags = (["asks"] if [p for p in self.perms.waiting(session["id"]) if not p.get("auto")] else []) + (["errand"] if session.get("kind") == "errand" else [])
         if session["id"] in self.tmux_links.active:
             tags.append("tmux")
+        if session["id"] in self.web_links.sites or session["id"] in self.web_links.auto:
+            tags.append("web")
         if tag := model.model_tag(session, self.models):
             tags.append(tag)
         if session.get("remote") is True or session["id"] in self.remote_runs:      # it has left this device: the engine's record, or a send of ours
@@ -1713,6 +1981,8 @@ class Window:
 
     def forget(self, ident):
         self.tmux_links.disconnect(ident)
+        self.web_links.disconnect(ident)
+        self.host_grants.pop(ident, None)
         self.sessions = [s for s in self.sessions if s["id"] != ident]
         self.found = [s for s in self.found if s["id"] != ident]
         self.running.discard(ident)
@@ -1724,9 +1994,12 @@ class Window:
 
     def new(self):
         """The blank pane. Nothing is created on the engine until something is sent."""
+        self.preview.close()
         self.current, self.convo, self.sent_at, self.first_text, self.stick = None, model.Conversation(), None, None, True
         self.opened, self.kept, self.version, self.seed = set(), 0, None, None
         self.work_choice.pop(None, None)                        # every new conversation hands off locally until chosen otherwise
+        self.host_grants.pop(None, None)
+        self.draft_host = None
         self.keep.set_active(False)
         self.loads += 1
         self.list.unselect_all()
@@ -1736,8 +2009,11 @@ class Window:
         self.entry.grab_focus()
 
     def open(self, ident):
+        self.preview.close()
         if ident == self.current:
             return
+        self.host_grants.pop(None, None)
+        self.draft_host = None
         self.current, self.convo, self.sent_at, self.first_text, self.stick = ident, model.Conversation(), None, None, True
         self.opened, self.kept, self.version, self.seed = set(), 0, None, None
         self.keep.set_active(False)
@@ -1784,7 +2060,7 @@ class Window:
             return [{"kind": "note", "key": "loading", "text": "Loading…" if self.client else ""}]
         return model.view_items(self.convo.messages, self.perms.of(self.current) if self.current else (), self.busy(),
                                 self.session(self.current) if self.current else None, self.models, self.progress,
-                                model.work_stronger(self.work_models), copy_actions=True)
+                                model.work_stronger(self.work_models) if self.uses_tools() else None, copy_actions=True)
 
     def draw_soon(self):
         """Deltas arrive many times a second; they are drawn together at most every 40 ms."""
@@ -1844,7 +2120,7 @@ class Window:
                 self.requests.append(first.card)
             self.requests.set_visible(bool(first))
         if first:
-            title = "Remote approval" if first.remote else "Connect to tmux" if first.tmux else "Approval needed"
+            title = "Remote approval" if first.remote else "Connect to tmux" if first.tmux else "Web access" if first.web else "Approval needed"
             first.heading.set_text(title if len(queue) == 1 else f"{title}  ·  1 of {len(queue)}")
             if first.prompt is not None:
                 first.prompt_changed()
@@ -1882,10 +2158,12 @@ class Window:
             return
         self.version, self.seed = key, v["seed"]
         self.buffer.set_text(v["prompt"])
-        if v["preset"] in self.presets["names"]:
-            self.preset_menu.set_selected(self.presets["names"].index(v["preset"]))
+        preset = model.image_preset(self.presets, v["preset"])
+        if preset in self.presets["names"]:
+            self.preset_menu.set_selected(self.presets["names"].index(preset))
         self.shape_menu.set_selected(model.shape_names().index(v["size"]) if v["size"] in model.shape_names() else 0)
-        self.set_chips([])
+        for chip in self.chips:
+            self.unattach(chip)
         if v["ref"]:
             self.attach_file(v["ref"], then=lambda: v["strength"] is not None and self.strength.set_value(v["strength"]))
         self.draw_strip()
@@ -1908,15 +2186,23 @@ class Window:
             self.kept = max(0, min(box.get_y() - 8, adj.get_upper() - adj.get_page_size()))
             adj.set_value(self.kept)
 
-    def answer(self, request, allow, auto="", always=False, send=False, note="", then=None, connect_tmux=False):
+    def answer(self, request, allow, auto="", always=False, send=False, note="", then=None, connect_tmux=False, site=""):
         """Allow or deny one request. The choice is sent once; until the engine has it nothing runs. `auto` says the
         app is answering by itself and why; `always` also allows the request's class for the rest of its conversation.
 
-        A request that would leave this device is allowed only with `send`, which nothing but the card's own
+        A remote work request is allowed only with `send`, which nothing but the card's own
         “Send to …” button passes: then, and only then, the engine is told that the owner confirmed (confirm_remote),
         which also allows it. `note` goes with a refusal (the model may carry on); `then()` runs once a refusal is in."""
         client, p = self.client, self.perms.items.get(request)
         kind = model.class_of(p)[0] if p else None
+        # A plain denial stops the turn. Denying with a note can resume inference.
+        route = self.host_args(p["session"]) if p and (allow or note or then) else {}
+        if route is None:
+            if not auto:
+                self.say("Connect to the host before replying, or stop the task.")
+            return
+        if allow is True and p and p.get("tool") == "wi_desk_act" and not kind:
+            return self.say("The desktop request could not be verified. Deny it and ask again.")
         remote = kind == "work.remote" and allow is True
         if remote and (send is not True or auto):
             return self.say("Sending this off this device takes a click on “Send to”.")
@@ -1934,8 +2220,22 @@ class Window:
                 return self.say("Shell access requires a click on “Connect and run”.")
         elif connect_tmux:
             return
+        web = p and model.web_request(p) and allow is True
+        if site and (not web or auto or site != model.web_origin(p)):
+            return
+        if web:
+            if self.state != "up":
+                return
+            if auto:
+                if auto != "web" or not self.web_links.allows(p, self.mode_of(p["session"])):
+                    return
+            elif (p["session"] != self.current or not self.pending or self.pending.ident != request
+                  or not self.pending.web or (site and self.pending.site != site)):
+                return
         if not (client and p and self.perms.choose(request, allow, auto)):
             return
+        if site:
+            self.web_links.begin(p)
         if connect_tmux:
             self.tmux_links.begin(p)
             self.fill()
@@ -1943,6 +2243,10 @@ class Window:
             self.remote_runs[p["session"]] = model.work_card(p.get("work"))["label"]
 
         def done(_, error):
+            if site and error:
+                self.web_links.finish(p, site, False)
+            if web and auto and error and error.code != "not_found" and client is self.client:
+                self.web_links.disconnect(p["session"])
             if connect_tmux and error:
                 self.tmux_links.finish(p, False)
             if shell and error and link and self.tmux_links.active.get(p["session"]) is link:
@@ -1957,6 +2261,9 @@ class Window:
                 self.say(error.message)
             else:
                 self.perms.replied(request, allow)
+                if site:
+                    self.web_links.finish(p, site, p["state"] == "allowed" and client is self.client)
+                    self.consider()
                 if connect_tmux:
                     self.tmux_links.finish(p, p["state"] == "allowed" and client is self.client)
                     self.consider()
@@ -1968,16 +2275,24 @@ class Window:
             self.mark(p["session"])
         self.draw()
         if remote:
-            return self.work(lambda: client.confirm_remote(p["session"], request), done)
+            return self.work(lambda: client.confirm_remote(p["session"], request, **route), done)
+        if web:
+            def web_allowed():
+                if client is not self.client or self.closed or self.state != "up":
+                    return False
+                if auto:
+                    return self.web_links.allows(p, self.mode_of(p["session"]))
+                return not site or self.web_links.pending.get(p["session"]) is p
+            return self.work(lambda: model.approve_web(client, p, web_allowed, **route), done)
         if shell:
             def connected():
                 # Recheck after the worker reads the permission and resolves the current pane.
                 linked = (self.tmux_links.pending.get(p["session"]) is p if connect_tmux
                           else link is self.tmux_links.active.get(p["session"]))
                 return linked and target == model.tmux_target(p) and client is self.client
-            return self.work(lambda: client.confirm_tmux(p["session"], request, target, connected), done)
-        self.work((lambda: client.reply_permission(p["session"], request, False, note)) if note and allow is not True
-                  else (lambda: client.reply_permission(p["session"], request, allow is True)), done)
+            return self.work(lambda: client.confirm_tmux(p["session"], request, target, connected, **route), done)
+        self.work((lambda: client.reply_permission(p["session"], request, False, note, **route)) if note and allow is not True
+                  else (lambda: client.reply_permission(p["session"], request, allow is True, **route)), done)
 
     def abort(self):
         client, ident = self.client, self.current
@@ -1998,6 +2313,12 @@ class Window:
         return self.pressed(key, state, typing=True)
 
     def key(self, _, key, _code, state):
+        if self.preview.picture and key not in (Gdk.KEY_Escape, Gdk.KEY_F11):
+            if key == Gdk.KEY_c and state & Gdk.ModifierType.CONTROL_MASK:
+                self.preview.copy_image()
+                return True
+            # Widget keys still work. Chat shortcuts (including approval) cannot act behind the picture.
+            return False
         return self.pressed(key, state)
 
     def key_send(self, _=None):
@@ -2064,12 +2385,19 @@ class Window:
                 self.show_sheet("capabilities", "What the assistant can do", [("Could not be read", [error.message])] if error else model.capability_page(caps, mode, self.review))
         self.work(self.backend.capabilities, done)
 
+    def key_fullscreen(self, _=None):
+        self.win.unfullscreen() if self.win.is_fullscreen() else self.win.fullscreen()
+
     def key_hide(self, _=None):
         """Escape: close what is open on top (the switcher, a sheet), else hide the window. The program stays, and the
         desktop's key or `wi-assistant` shows it again where it was."""
+        if self.preview.picture:
+            return self.preview.close()
         if self.switch.get_visible() or self.sheet.get_visible():
             self.switch.set_visible(False)
             return self.close_sheet()
+        if self.win.is_fullscreen():
+            return self.win.unfullscreen()
         self.win.set_visible(False)
 
     def key_allow(self, _=None):
@@ -2099,12 +2427,16 @@ class Window:
         """Send what is typed, with the attached pictures. A new conversation is created first, the engine started
         when it is not running; the words show at once and come back into the entry when sending fails."""
         text = self.text().strip()
-        if not text or self.state == "paused" or self.busy() or self.switching:      # a model change in flight comes first
+        if not text or self.state == "paused" or self.busy() or self.switching or self.pasting:
             return
         limit = model.PROMPT_LIMIT if self.image_mode else engine.TEXT_LIMIT
         if len(text) > limit:
             return self.say(f"That is longer than {limit:,} characters.")
         chips = self.chips
+        if not self.uses_tools() and any(c.get("kind") == "document" and c.get("inline") is None for c in chips):
+            return self.say("This document requires the work tool. Choose a model with tools first.")
+        if self.host_args(self.current) is None:
+            return self.reconnect_host(self.send)
         extra = "" if self.image_mode else self.extra(chips)
         if len(extra) > engine.EXTRA_LIMIT:
             return self.say("The attached text is too long to send with one message: remove a document.")
@@ -2119,7 +2451,7 @@ class Window:
         """What follows the words, in the fixed forms of model.documents_text and model.work_note: the attached
         documents, and the work model when this conversation's choice is not the one the tool would take by itself."""
         chosen = work or (self.work_now() or {}).get("name")
-        named = chosen if self.work_models and chosen != self.work_models[0]["name"] else ""
+        named = chosen if self.uses_tools() and self.work_models and chosen != self.work_models[0]["name"] else ""
         return model.documents_text([c for c in chips if c.get("kind") == "document"]) + model.work_note(named)
 
     def gather(self, item, then):
@@ -2135,17 +2467,29 @@ class Window:
             return chips
         self.work(job, lambda chips, error: then(chips or []))
 
-    def ask_again(self, item, name):
+    def ask_again(self, item, name, token=None):
         """The same words (and the pictures and documents that are still there) to another model, in a new conversation
         titled like this one. It becomes the open conversation; the first stays in the list to compare."""
         if self.state == "paused" or self.sending:
             return
         if len(item["text"]) > engine.TEXT_LIMIT:
             return self.say(f"That is longer than {engine.TEXT_LIMIT:,} characters.")
-        found = self.session(self.current)
+        found, convo = self.session(self.current), self.convo
+        selected = next((m for m in self.models if m["name"] == name and m.get("available")), None)
+        if not selected:
+            return self.say("That model is no longer available.")
+        if selected.get("host") and not token:
+            return self.confirm_host(selected, lambda grant: self.ask_again(item, name, grant), sending=True, again=True)
 
         def go(chips):
+            if convo is not self.convo or self.state == "paused" or selected not in self.models:
+                return
+            if token and not selected["tools"] and any(c.get("kind") == "document" and c.get("inline") is None for c in chips):
+                return self.say("This document requires the work tool. Choose a model with tools first.")
             self.new()
+            if token:
+                self.host_grants[None] = token
+                self.draft_host = name
             self.post(item["text"], chips, name, model.title_text(found) if found else None, extra=self.extra(chips))
         if not item.get("docs"):                                # pictures alone need no reading: at once, as before
             return go([{"path": p, "name": model.one_line(os.path.basename(p), 60), "kind": "image", "ours": False} for p in item["files"] if os.path.isfile(p)][:engine.MAX_FILES])
@@ -2158,6 +2502,8 @@ class Window:
         strong, ident = item.get("stronger"), self.current
         if not strong or not ident or self.busy() or self.state == "paused":
             return
+        if self.host_args(ident) is None:
+            return self.reconnect_host(lambda: self.stronger(item))
         text = model.HANDOFF.format(name=strong["name"]) + item["text"]
         if len(text) > engine.TEXT_LIMIT:
             return self.say(f"That is longer than {engine.TEXT_LIMIT:,} characters.")
@@ -2176,12 +2522,16 @@ class Window:
         # A reviewed picture belongs to the chat that requested it, even if the user switched
         # conversations while the engine was acknowledging the refusal of the original prompt.
         target = session or self.current
-        convo, name = self.convo if target == self.current else model.Conversation(), name or self.choice
+        route = self.host_args(target)
+        if route is None:
+            return self.say("Connect to the host before sending to this chat.")
+        convo, name = self.convo if target == self.current else model.Conversation(), name or self.draft_host or self.choice
         self.unchosen(target)
         ref = chips[0]["path"] if picture is not None and chips else None
         pictures = [c for c in chips if c.get("kind") != "document"]
         convo.say(text + extra, [] if picture is not None else pictures, None if picture is None else {"reference": ref})
         job = {"convo": convo, "id": target, "making": picture is not None, "progress": "", "cancel": Event()}
+        job["temporary"] = [c["path"] for c in chips if c.get("ours")]
         self.jobs.append(job)
         if convo is self.convo:
             self.sent_at, self.first_text = time.monotonic(), None
@@ -2199,6 +2549,9 @@ class Window:
                     self.buffer.set_text(text)
                 self.set_chips(chips)
                 self.draw()
+            else:
+                for path in job["temporary"]:
+                    Path(path).unlink(missing_ok=True)
             self.say(f"{error.message} {error.hint}".strip())
             if error.code == "engine_down":
                 self.lost(of=job.get("client"))
@@ -2210,11 +2563,11 @@ class Window:
                 return self.fill()
             here = self.job() is job
             self.jobs.remove(job)
-            for chip in chips:
-                if chip.get("ours") and picture is not None:    # a screenshot a picture started from: Try again needs it until the window closes
-                    self.shots.append(chip["path"])
-                elif chip.get("ours"):
-                    Path(chip["path"]).unlink(missing_ok=True)
+            for path in job["temporary"]:
+                if picture is not None:    # Try again needs the reference until the window closes
+                    self.shots.append(path)
+                else:
+                    Path(path).unlink(missing_ok=True)
             if picture is not None and here:
                 self.load()
             self.draw()
@@ -2223,8 +2576,12 @@ class Window:
         def created(made, error):
             if error:
                 return failed(error)
+            if route:
+                self.host_grants[made["id"]] = route["confirmed_host"]
             if convo is self.convo:
                 self.current = made["id"]
+                self.host_grants.pop(None, None)
+                self.draft_host = None
                 if None in self.work_choice:                    # chosen on the blank pane: it is this conversation's
                     self.work_choice[made["id"]] = self.work_choice.pop(None)
                 self.sessions = [made] + [s for s in self.sessions if s["id"] != made["id"]]
@@ -2250,10 +2607,12 @@ class Window:
             self.running.add(ident)
             if picture is not None:
                 return self.work(lambda: client.image_turn(ident, text, picture.get("preset"), picture.get("size"), ref, picture.get("strength"), cancel=job["cancel"],
-                                                           seed=picture.get("seed"), progress=lambda words: self.closed or GLib.idle_add(lambda: progress(words) and False)),
+                                                           seed=picture.get("seed"), progress=lambda words: self.closed or GLib.idle_add(lambda: progress(words) and False),
+                                                           **route),
                                  lambda _, error: (self.running.discard(ident), self.mark(ident), sent(ident, error)))
             files = [c["path"] for c in pictures]
-            self.work((lambda: client.send(ident, text, files, extra)) if extra else (lambda: client.send(ident, text, files)), lambda _, error: sent(ident, error))
+            self.work((lambda: client.send(ident, text, files, extra, **route)) if extra else (lambda: client.send(ident, text, files, **route)),
+                      lambda _, error: sent(ident, error))
 
         def begin(error):
             client = self.client
@@ -2261,7 +2620,7 @@ class Window:
                 return failed(error or WiError("engine_down", STATES["down"]))
             if target:
                 return deliver(target)
-            self.work(lambda: client.create(title or text, model=name), created)
+            self.work(lambda: client.create(title or text, model=name, **route), created)
         self.connect(start=True, then=begin)
 
     def set_chips(self, chips):
@@ -2279,30 +2638,114 @@ class Window:
         self.chipbox.set_visible(bool(self.chips))
         self.controls()
 
-    def attach_file(self, path, ours=False, then=None):
-        """Add a picture or a document as a chip, or say why not. The file is looked at off the main loop: a picture
-        goes to the model as before; a document is named to it, or sent as text when it is small plain text (see
-        model.check_document). In image mode only a picture is taken: the reference. `ours` marks a screenshot taken
-        here: deleted once sent or removed. `then()` runs when the file was looked at, attached or not."""
-        imaging, held = self.image_mode, [] if self.image_mode else list(self.chips)
+    def paste_image(self, entry=None):
+        """Handle image paste in the composer only. Leave ordinary text to GTK, including selection replacement."""
+        clipboard = self.entry.get_clipboard()
+        formats = clipboard.get_formats()
+        types = [kind for kind in engine.IMAGES if formats.contain_mime_type(kind)]
+        # A texture copied in this process can advertise just its concrete GType, without any MIME types.
+        if not types and not (clipboard.is_local() and any(t.is_a(Gdk.Texture) for t in formats.get_gtypes())):
+            if entry is None:
+                self.say("Copy a PNG, JPEG, WebP or GIF image first.")
+            return
+        if entry is not None:
+            entry.stop_emission_by_name("paste-clipboard")
+        if self.pasting or self.closed or self.state == "paused":
+            return
+        imaging, convo = self.image_mode, self.convo
+        cancel = self.pasting = Gio.Cancellable()
+        timer = GLib.timeout_add_seconds(20, cancel.cancel)
+        self.say("Pasting image…")
+        self.controls()
 
         def done(result, error):
-            if error:
-                if ours:
-                    Path(path).unlink(missing_ok=True)
-                self.say(error.message)
-            elif self.image_mode != imaging:
-                if ours:
-                    Path(path).unlink(missing_ok=True)
-                self.say("The input mode changed. Attach the file again.")
-            else:
-                if imaging:
-                    for old in self.chips:
-                        if old.get("ours") and old["path"] != result["path"]:
-                            Path(old["path"]).unlink(missing_ok=True)
-                self.set_chips(self.chips + [{**result, "ours": ours}])
-                self.say()
-                self.entry.grab_focus()
+            if not cancel.is_cancelled():
+                GLib.source_remove(timer)
+            temporary = self.paste_path
+            self.paste_path = self.pasting = None
+            self.controls()
+            self.attachment_ready(result, error, imaging, convo, temporary)
+
+        def save(stream, kind):
+            try:
+                if imaging and kind not in model.REFERENCE_TYPES:
+                    raise WiError("invalid_argument", model.GIF_REFERENCE)
+                limit = model.REF_BYTES if imaging else self.backend.limit()
+                target = self.paste_path = model.shot_file(self.backend.cache(), clipboard=kind)
+                if self.closed:
+                    target.unlink(missing_ok=True)
+                    return
+                with target.open("r+b") as out:
+                    while chunk := stream.read_bytes(65536, cancel).get_data():
+                        if out.tell() + len(chunk) > limit:
+                            raise WiError("invalid_argument", f"The clipboard image is larger than {limit // 1024:,} KB.")
+                        out.write(chunk)
+                if reason := model.picture_refused(target):
+                    raise WiError("invalid_argument", f"The clipboard image is {reason}.")
+                checked = model.check_attachment(target, limit, reference=imaging)
+                Gdk.Texture.new_from_filename(str(target))      # reject a truncated image before it reaches the chat
+                return checked
+            except ValueError as e:
+                raise WiError("invalid_argument", str(e)) from None
+            except (GLib.Error, OSError):
+                raise WiError("failed", "Could not read the clipboard image.") from None
+            finally:
+                stream.close()
+
+        def ready(clipboard, result):
+            try:
+                if types:
+                    # Read original bytes with a limit before decoding. Re-encoding a JPEG as PNG can exceed the limit.
+                    stream, kind = clipboard.read_finish(result)
+                    self.work(lambda: save(stream, kind), done)
+                else:
+                    texture = clipboard.read_texture_finish(result)
+                    self.work(lambda: save(Gio.MemoryInputStream.new_from_bytes(texture.save_to_png_bytes()), "image/png"), done)
+            except GLib.Error:
+                done(None, WiError("failed", "Could not read the clipboard image."))
+        if types:
+            clipboard.read_async(types, GLib.PRIORITY_DEFAULT, cancel, ready)
+        else:
+            clipboard.read_texture_async(cancel, ready)
+
+    def attachment_ready(self, result, error, imaging, convo, temporary=None):
+        """Apply a finished read to the draft. Other attachments may have finished while this one was being read."""
+        if error:
+            problem = error.message
+        elif self.image_mode != imaging or (temporary and (self.state == "paused" or self.convo is not convo)):
+            problem = "The chat or input mode changed. Attach the file again."
+        elif not imaging and result["kind"] == "image" and sum(c.get("kind") != "document" for c in self.chips) >= engine.MAX_FILES:
+            problem = f"At most {engine.MAX_FILES} pictures can be attached."
+        else:
+            if imaging:
+                for old in self.chips:
+                    if old.get("ours") and old["path"] != result["path"]:
+                        Path(old["path"]).unlink(missing_ok=True)
+            self.set_chips(self.chips + [{**result, "ours": bool(temporary)}])
+            self.say()
+            self.entry.grab_focus()
+            return
+        if temporary:
+            Path(temporary).unlink(missing_ok=True)
+        self.say(problem)
+
+    def attach_file(self, path, ours=False, then=None, *, as_reference=False):
+        """Add a picture or a document as a chip, or say why not. The file is looked at off the main loop: a picture
+        goes to the model as before; a document is named to it, or sent as text when it is small plain text (see
+        model.check_document). In image mode only a picture is taken: the reference. `ours` marks a screenshot or
+        clipboard image deleted once sent or removed. `then()` runs when the file was looked at, attached or not."""
+        switch = as_reference and not self.image_mode
+        imaging, convo = self.image_mode or as_reference, self.convo
+        held = [] if imaging else list(self.chips)
+
+        def done(result, error):
+            if switch and not error:
+                if self.convo is not convo or self.state == "paused":
+                    return self.say("The chat changed. Choose the reference again.")
+                self.set_image_mode(True)
+                if not self.image_mode:
+                    return
+            self.attachment_ready(result, error, imaging, convo, path if ours else None)
             if then:
                 then()
 
@@ -2327,7 +2770,8 @@ class Window:
         """The file chooser. Its filters only help to find a file: what a file is, is told from its content."""
         images, both, every = Gtk.FileFilter(name="Pictures"), Gtk.FileFilter(name="Documents and pictures"), Gtk.FileFilter(name="All files")
         for kind in engine.IMAGES:
-            images.add_mime_type(kind)
+            if not self.image_mode or kind in model.REFERENCE_TYPES:
+                images.add_mime_type(kind)
             both.add_mime_type(kind)
         both.add_mime_type("text/*")
         for suffix in DOCUMENTS:
@@ -2460,14 +2904,20 @@ class Window:
 
     def shutdown(self):
         """Closing quits: the engine keeps the conversations, and nothing of the window stays behind."""
-        if self.closed:
+        if self.closed or (self.privacy_dialog and self.privacy_dialog.deleting):
             return
         self.closed = True
+        if self.pasting:
+            self.pasting.cancel()
+        if self.paste_path:
+            self.paste_path.unlink(missing_ok=True)
         self.tmux_links.clear()
+        self.web_links.clear()
         self.settings_writer.shutdown(wait=False)
         if self.voice in ("starting", "listening"):
             Thread(target=lambda: self.backend.voice("cancel")).start()
-        for path in [c["path"] for c in self.chips if c.get("ours")] + self.shots:
+        in_flight = [path for job in self.jobs for path in job["temporary"]]
+        for path in [c["path"] for c in self.chips if c.get("ours")] + self.shots + in_flight:
             Path(path).unlink(missing_ok=True)
         if self.client:
             self.client.close()

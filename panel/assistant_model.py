@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from panel import theme
 from wi import config, engine, mcp
+from wi import work as work_limits
 from wi.render import clean
 from wi.result import WiError
 
@@ -123,6 +124,9 @@ def current_model(models, session=None, choice=None):
     name = session.get("model") if session else choice
     if found := next((m for m in models if m["name"] == name), None):
         return found
+    if name and "@" in name:
+        # A host was removed while its chat was open. Never make it look like a local conversation.
+        return {"name": name, "label": name, "host": name.partition("@")[0], "available": False, "note": "not configured"}
     return {"name": name, "label": label_text(session), "available": False} if session and name else default_model(models)
 
 
@@ -138,7 +142,8 @@ def others(models, name):
 
 
 def menu_text(m):
-    return label_text(m) + ("" if m.get("available") else "  ·  " + (one_line(m.get("note"), 40) or "not installed"))
+    mode = "  ·  chat only" if m.get("host") and not m.get("tools") else ""
+    return label_text(m) + mode + ("" if m.get("available") else "  ·  " + (one_line(m.get("note"), 40) or "not installed"))
 
 
 # ---- markdown as safe spans
@@ -346,16 +351,19 @@ def page_words(args):
 
 
 def browser_words(tool, args, page=""):
-    """Typing into a page or pressing something on it, from the request's own arguments: the field or control as the
-    model named it (its label, its number, or both), what would be typed, and the host the browser was last sent to
-    by this conversation when that is known."""
+    """Describe the proposed action. A previous open request cannot verify the current destination."""
     given = args if isinstance(args, dict) else {}
-    word = lambda key, limit=80: one_line(given[key], limit) if isinstance(given.get(key), str) else ""
-    where = f" on {page}" if page else " on the page in your browser"
+    word = lambda key: one_line(given[key], mcp.STRING_LIMIT) if isinstance(given.get(key), str) else ""
     if tool == "browser_type":
-        typed = f"“{word('text', 120)}” " if word("text") else ""
-        return one_line(f"Type {typed}into {word('field') or 'a field'}{where}" + (", and run the search" if given.get("search") is True else ""), 300)
-    return one_line(f"Press {word('control') or 'a button'}{where}", 300)
+        typed = f"“{word('text')}” " if word("text") else ""
+        action = f"Type {typed}into {word('field') or 'a field'}"
+        if given.get("search") is True:
+            action += " and run the search"
+    else:
+        action = f"Press {word('control') or 'a button'}"
+    if page and not page.endswith("…"):
+        return f"{action}\nLast requested site was {page}. The current page may be different."
+    return action + " on the page in your browser"
 
 
 def is_remote(work):
@@ -377,10 +385,14 @@ def work_card(work):
     LOCAL or REMOTE spelled out. `leaves` is the line a remote card carries."""
     work = work if isinstance(work, dict) else {}
     text = lambda key, limit: one_line(work.get(key), limit)
-    files = [one_line(f, 200) for f in (work.get("files") if isinstance(work.get("files"), list) else []) if isinstance(f, str)][:8]
+    # Preserve filenames (including repeated spaces) and the entire task for review before a handoff.
+    paths = work.get("files") if isinstance(work.get("files"), list) else []
+    files = [plain(f)[:work_limits.PATH_LIMIT] for f in paths[:work_limits.MAX_FILES] if isinstance(f, str)]
+    directory = plain(work.get("directory"))[:work_limits.PATH_LIMIT]
     remote, label = is_remote(work), text("label", LABEL) or "an unknown model"
     name = text("model", 128) or label
-    return {"task": plain(work.get("task")).strip()[:1200], "reads": ([f"the folder {text('directory', 200)}"] if work.get("directory") else []) + files,
+    return {"task": plain(work.get("task"), keep_tabs=True).strip()[:work_limits.TASK_LIMIT],
+            "reads": ([f"the folder {directory}"] if directory else []) + files,
             "writes": f"a new folder under {PLACES['work']}", "label": label, "model": name, "remote": remote,
             "where": f"{label}: REMOTE, off this device" if remote else f"{label}: LOCAL, on this device",
             "leaves": (f"This leaves this device: the task and the files it reads go to {name}."
@@ -395,6 +407,35 @@ def permission_text(p, page=""):
         return f"Send a task off this device, to {card['label']}" if card["remote"] else f"Run a task on this device with {card['label']}"
     if tool in BROWSER_ACTS:
         return browser_words(tool, p.get("args"), page)
+    if tool in PRIVATE_READS:
+        from wi import logs
+        given = p.get("args") if isinstance(p.get("args"), dict) else {}
+        detail = given.get("pane" if tool == "tmux_read" else "query")
+        hint = one_line(logs.redact(detail)[0], 120) if isinstance(detail, str) else ""
+        return PRIVATE_READS[tool] + (f" · {hint}" if hint else "") + "\nResults go to this chat’s model."
+    if web_request(p):
+        given = p.get("args") if isinstance(p.get("args"), dict) else {}
+        if tool in ("wi_desk_act", "browser_open"):
+            url = given.get("url")
+            if not isinstance(url, str) or not url:
+                return "Open a web page with an unverified address"
+            action = "Open and read" if tool == "browser_open" else "Open"
+            # Name the actual host separately so a misleading username or a long path cannot hide it.
+            try:
+                host = urlsplit(url).hostname
+            except ValueError:
+                host = None
+            return f"{action} {plain(host) or 'a web page'}\n{plain(url)}"
+        number = str(given.get("tab") or "").strip()
+        tab = f"tab {number}" if number.isdecimal() and number.strip("0") else "the current browser page"
+        if tool == "browser_read":
+            return "Read " + tab + (f" and find “{plain(given['find'])}”" if given.get("find") else "")
+        if tool == "browser_picture":
+            return "Take a screenshot of " + tab
+        if tool == "browser_follow":
+            return f"Open and read link {plain(given.get('link'))} on the page. Its destination can change."
+        if tool == "browser_tabs":
+            return "List your open web tabs and their addresses"
     if tool == "tmux_build":
         target = tmux_target(p)
         return (f"Run in a new window in tmux session “{target['name']}”" if target
@@ -417,7 +458,9 @@ def permission_text(p, page=""):
 APPROVALS = {"ask": "Ask every time", "smart": "Smart · Run safe actions",
              "auto": "Auto · Smart plus local work in all chats", "all": "Allow everything in this conversation"}
 BROWSER_ACTS = {"browser_type": "browser.type", "browser_press_button": "browser.press"}
-ALWAYS = ("image", "desk.focus", "desk.go", "desk.move", "open.web")           # the classes a card can allow for the rest of a conversation
+PRIVATE_READS = {"wi_memory_search": "Search saved desktop memory", "tmux_list": "List tmux panes and directories",
+                 "tmux_read": "Read recent terminal output", "tmux_search": "Search indexed terminal output"}
+ALWAYS = ("image", "desk.focus", "desk.go", "desk.move")                       # web grants are scoped separately, never to a whole class
 NEVER = ("work.remote", "browser.type", "browser.press")                       # no mode and no "always" answers these: each is its own click
 PLACES = {"work": "~/Documents/wi-work", "pictures": ""}                        # where results go, as configured; the real backend fills them in
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?(?::[0-9]{1,5})?", re.I | re.A)
@@ -499,11 +542,83 @@ def web_host(url):
     return host if "." in host and ".." not in host and re.fullmatch(r"[a-z][a-z0-9-]*", last) and last not in LOCAL else ""
 
 
+def web_request(p):
+    """Identify web tools even when their input is missing or malformed. A summary is never an authorization."""
+    tool, args = p.get("tool"), p.get("args")
+    return ((isinstance(tool, str) and tool.startswith("browser_"))
+            or (tool == "wi_desk_act" and isinstance(args, dict) and args.get("action") == "open"))
+
+
+def web_origin(p):
+    """Trust only the explicit HTTPS origin the user can inspect. No inference from a previous tool or tab."""
+    from wi import browser
+    if class_of(p)[0] != "open.web":
+        return ""
+    url = p["args"]["url"]
+    if not url.startswith("https://") or browser.local(url) or browser.address(url):
+        return ""
+    parts = urlsplit(url)
+    if parts.port == 0:
+        return ""
+    return "https://" + parts.hostname + (f":{parts.port}" if parts.port not in (None, 443) else "")
+
+
+def approve_web(client, p, connected, **route):
+    """Recheck the pending call on the worker, including grants revoked while waiting for the engine."""
+    chat, request = p["session"], p["id"]
+    pending = next((row for row in client.permissions(chat) if row.get("id") == request), None)
+    if not pending:
+        raise WiError("not_found", "The web request is no longer waiting.")
+    if (not isinstance(p.get("args"), dict) or not web_request(p)
+            or any(pending.get(key) != p.get(key) for key in ("session", "tool", "args"))):
+        raise WiError("invalid_argument", "The web request changed or could not be verified. Deny it and ask again.")
+    if not connected():
+        raise WiError("disconnected", "Web access ended before approval.")
+    client.reply_permission(chat, request, True, **route)
+
+
+class WebLinks:
+    """In-memory opt-ins, scoped to one engine connection and keyed by chat. Revoke also cancels pending grants."""
+    def __init__(self):
+        self.sites, self.auto, self.pending = {}, set(), {}
+
+    def begin(self, p):
+        self.pending[p["session"]] = p
+
+    def finish(self, p, site, allowed):
+        chat = p["session"]
+        if self.pending.get(chat) is not p:
+            return
+        del self.pending[chat]
+        if allowed and site and site == web_origin(p):
+            self.sites.setdefault(chat, set()).add(site)
+
+    def allows(self, p, mode):
+        chat = p.get("session")
+        if not isinstance(chat, str) or not engine.SESSION.fullmatch(chat) or mode not in APPROVALS:
+            return False
+        automatic = mode == "auto" and chat in self.auto
+        if site := web_origin(p):
+            return automatic or site in self.sites.get(chat, ())
+        # A numbered tab or mutable link might point anywhere. Even Auto asks for these and screenshots.
+        return automatic and class_of(p)[0] == "browser.read"
+
+    def disconnect(self, chat):
+        self.pending.pop(chat, None)
+        self.sites.pop(chat, None)
+        self.auto.discard(chat)
+
+    def clear(self):
+        self.pending.clear()
+        self.sites.clear()
+        self.auto.clear()
+
+
 def request_class(tool, args, work=None):
     """(class, safe) of a request to act, from the tool's name and its arguments as the tool itself would check them.
 
     Safe, so answered without a card in smart mode: "image" (it only writes a picture), "desk.focus", "desk.go" and
-    "desk.move" (they rearrange the user's own windows) and "open.web" (a plain http or https page). Never safe:
+    "desk.move" (they rearrange the user's own windows). Web access needs its own explicit chat grant. Never safe:
     "open.other" (anything else handed to open), "work.local" and "work.remote" (a task for the sandbox, from `work`:
     what the engine says the request is; see is_remote), "browser.type" and "browser.press" (acting on a page the
     user is logged in to), and (None, False) for whatever is not recognised: another tool, arguments the tool would
@@ -515,6 +630,13 @@ def request_class(tool, args, work=None):
     if tool == "tmux_build":
         return "tmux.build", False
     try:
+        if tool in ("browser_open", "browser_read") and isinstance(args, dict):
+            from wi import browser
+            given = mcp.check(browser.TOOLS[tool.removeprefix("browser_")], args)
+            if tool == "browser_open":
+                return ("open.web" if web_host(given["url"]) else "open.other"), False
+            if "tab" not in args and given == args:
+                return "browser.read", False
         if tool == "wi_image":
             given = mcp.check(mcp.TOOLS["image"], args)
             if "strength" in given and "reference" not in given:
@@ -532,7 +654,7 @@ def request_class(tool, args, work=None):
             if action in ("focus", "go", "move"):
                 return "desk." + action, True
             if action == "open":
-                return ("open.web", True) if web_host(given["url"]) else ("open.other", False)
+                return ("open.web" if web_host(given["url"]) else "open.other"), False
     except Exception:
         pass
     return None, False
@@ -553,12 +675,12 @@ def valid_local_work(p):
     # The engine has already resolved "local" against the configured models and labels.
     if requested and requested not in ("local", work["model"].casefold(), work["label"].casefold()):
         return False
-    task = clean(given["task"]).strip()
+    task = clean(given["task"], keep_tabs=True).strip()
     return bool(task and task == work["task"] and given.get("directory", "").strip() == work["directory"]
                 and given.get("files", []) == work["files"])
 
 
-def decide(p, mode, always=(), review=False, local=(), tmux_links=None):
+def decide(p, mode, always=(), review=False, local=(), tmux_links=None, web_links=None):
     """Why a waiting request may be answered Allow by the app itself, or "" to show its card: "all" (everything in this
     conversation was allowed), "always" (its class was, on a card), "safe" (smart mode and a safe class), "auto"
     (also covers local sandbox work and background conversations) or "local" (a work request for this device that
@@ -566,15 +688,20 @@ def decide(p, mode, always=(), review=False, local=(), tmux_links=None):
     Only an explicit connection from this chat to this tmux session covers a tmux command.
     Any doubt, an unknown mode or an error is a card.
 
-    A request that would leave this device, and typing or pressing in the browser, are never answered here, in any
-    mode: the work tool and the two browser tools are looked at before anything else, and only a work request that
-    is plainly local goes on to the rules. With `review` a picture request is a card too, except under "all"."""
+    Remote work and browser typing or pressing always require approval. Only a chat's own web grant can cover
+    web navigation or reading, even in "all". With `review` a picture request is a card too, except under "all"."""
     try:
         tool = p.get("tool")
         kind, safe = class_of(p)
+        if tool in PRIVATE_READS:
+            return ""  # An explicit engine read policy is never weakened by a broader window mode.
         if kind == "tmux.build":
             return "tmux" if tmux_links and tmux_links.allows(p) else ""
         if kind in NEVER or ((tool == engine.WORK_TOOL or tool in BROWSER_ACTS) and kind != "work.local"):
+            return ""
+        if web_request(p):
+            return "web" if web_links and web_links.allows(p, mode) else ""
+        if tool == "wi_desk_act" and not kind:
             return ""
         if kind == "work.local" and (p.get("session"), work_key(p.get("work"))) in local:
             return "local"
@@ -605,6 +732,8 @@ def done_text(p):
         return f"approved a command in tmux session “{target['name']}”"
     if kind == "open.web":
         return "opened " + web_host(args.get("url"))
+    if kind == "browser.read":
+        return "read the current browser page"
     if kind == "desk.go":
         return "went" + (where or " elsewhere")
     if kind in ("desk.focus", "desk.move"):
@@ -663,7 +792,6 @@ def write_approval(env, mode):
 VERDICTS = {"match": "Matches the request", "partial": "Partly matches", "mismatch": "Does not match", "checking": "Checking the picture…",
             "unchecked": "Not checked", "failed": "Could not check"}
 CAPTION = re.compile(r"([a-z][a-z0-9_-]{0,31}), \d+×\d+, [\d.]+ s, seed (\d{1,10})")
-SAVED = re.compile(r"Saved (/[^\n]{1,4000}?)(?: \(too large to show inline\))?")
 TOOL_PROMPT = re.compile(r"\bprompt=(.*?)(?:, (?:preset|size|reference|strength)=.*)?")
 PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
@@ -693,16 +821,20 @@ def tool_caption(output):
     return f"{m[1]} preset" if len(lines) > 1 and (m := CAPTION.fullmatch(lines[1].strip())) else ""
 
 
-def saved_path(output):
-    """Where the image tool says it saved a picture ("Saved /path" on its first line), when that is under the image
-    folder; else "". It is where Open folder goes: the picture the conversation shows is a copy in the engine's cache."""
-    m = SAVED.fullmatch((output or "").split("\n", 1)[0].strip())
-    path = os.path.normpath(m[1]) if m else ""
-    return path if path and PLACES["pictures"] and path.startswith(PLACES["pictures"].rstrip("/") + "/") and path.isprintable() else ""
-
-
 def shape_names():
     return ["auto", "square", "wide", "tall"]
+
+
+def preset_labels(presets):
+    """Display labels in preset order. Only the original names go to the image program."""
+    labels = presets.get("labels", {})
+    return [labels.get(name, name) for name in presets["names"]]
+
+
+def image_preset(presets, name, *, reference=False, strength=None):
+    """Resolve an approval or saved recipe using the same rules as the image tool."""
+    from wi import image
+    return image.resolve_preset(name or None, presets["names"], presets.get("edits", ()), reference=reference, strength=strength)
 
 
 COMFY = True        # offer "Open ComfyUI" on tool pictures; the real backend turns it off when images come from the one-shot runner
@@ -712,7 +844,7 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
     """The conversation as the flat list the window draws, each item keyed so its widget survives an update.
 
     Kinds: user {text, images, docs}, text, thought, tool {label, input, output, status}, work (a tool step of the work
-    tool, also {ran, remote, remote_label, steps, files, folder}), image {path, name, reason, comfy, caption, saved},
+    tool, also {ran, remote, remote_label, steps, files, folder}), image {path, name, reason, comfy, caption, saved, cache},
     permission {id, text, state, auto, line, class; work or image for those two tools}, check {state, reason,
     request}, error, note, working {text}, again {text, files, docs, choices, stronger}. A permission card follows the
     tool call it is about. With `models`, a finished answer is followed by "ask again" naming the other models; with
@@ -726,7 +858,7 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
     out, cards, placed, tool = [], {p["call"]: p for p in permissions if p.get("call")}, set(), ""
     last = turn = asked = check = None         # the model of the last answer that names one; where this turn starts; its words
     answered = named = judging = worked = left = False
-    caption = saved = page = ""                # of the picture tool's last result; the host the browser was last sent to
+    caption = page = ""                        # of the picture tool's last result; the host the browser was last sent to
     skip = 0                                   # pictures of a work step that are drawn from its files, not from the engine's copies
 
     def offer():
@@ -750,16 +882,21 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
         args = p.get("args") if isinstance(p.get("args"), dict) else {}
         if kind in ("work.local", "work.remote"):
             item["work"] = work_card(p.get("work"))
+        elif web_request(p):
+            item["web"] = True
+            item["site"] = web_origin(p)
         elif kind == "tmux.build":
             item["tmux"] = tmux_target(p)
         elif kind == "image":                               # the words it would use, for the user to change before it is made
             item["image"] = {"prompt": plain(args.get("prompt")).strip()[:PROMPT_LIMIT], "preset": one_line(args.get("preset"), 32),
-                             "size": args.get("size") if args.get("size") in shape_names()[1:] else "", "reference": bool(args.get("reference"))}
+                             "size": args.get("size") if args.get("size") in shape_names()[1:] else "", "reference": bool((args.get("reference") or "").strip())}
+            if isinstance(args.get("strength"), (int, float)):
+                item["image"]["strength"] = args["strength"]
         return item
 
-    def picture(part, key, comfy=False, caption="", saved=""):
+    def picture(part, key, comfy=False, caption="", saved="", cache=""):
         return {"kind": "image", "key": key, "path": part.get("path"), "name": one_line(part.get("name"), 80),
-                "reason": part.get("reason") or "", "comfy": comfy, "caption": caption, "saved": saved}
+                "reason": part.get("reason") or "", "comfy": comfy, "caption": caption, "saved": saved, "cache": cache}
 
     for n, m in enumerate(messages):
         mid, parts = m.get("key") or m.get("id") or f"m{n}", m.get("parts") or []
@@ -784,7 +921,8 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                 asked = None                                    # a picture is tried again, not asked of another model
                 if direct.get("state") != "making" and shown:
                     path = direct.get("path") or shown[0].get("path")
-                    out.append(picture({**shown[0], "path": path}, f"{mid}:made", caption=caption_of(direct), saved=direct.get("path") or ""))
+                    out.append(picture({**shown[0], "path": path}, f"{mid}:made", caption=caption_of(direct),
+                                       saved=direct.get("path") or "", cache=shown[0].get("path") or ""))
                     check = {"kind": "check", "key": f"{mid}:check", "state": "unchecked", "reason": "",
                              "request": {"text": plain(words), "preset": direct.get("preset") or None, "size": direct.get("size") or None,
                                          "ref": ref or None, "strength": direct.get("strength") if ref else None, "path": path}}
@@ -817,8 +955,8 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                     tool = p.get("name") or ""
                     status = p.get("status") or "running"
                     waiting = status == "running" and p.get("id") in cards and cards[p["id"]]["state"] in ("waiting", "sending") and not cards[p["id"]].get("auto")
-                    caption, saved = (tool_caption(p.get("output")), saved_path(p.get("output"))) if tool == "wi_image" else ("", "")
-                    if tool in ("browser_open", "browser_follow") and status == "completed":
+                    caption = tool_caption(p.get("output")) if tool == "wi_image" else ""
+                    if tool in ("browser_open", "browser_follow", "browser_read", "browser_picture") and status == "completed":
                         page = page_host(p.get("input") or "")[0] if tool == "browser_open" else ""      # a followed link may lead anywhere
                     item = {"kind": "tool", "key": f"{mid}:tool:{p['id']}" if p.get("id") else key_of("u"),
                             "label": "Waiting for your answer" if waiting else tool_label(tool, p.get("input") or "", status, p.get("error") or ""),
@@ -842,7 +980,7 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                     if skip:                                    # the same picture is drawn from the file the run wrote
                         skip -= 1
                         continue
-                    out.append(picture(p, key_of("i"), tool == "wi_image" and COMFY, caption if tool == "wi_image" else "", saved if tool == "wi_image" else ""))
+                    out.append(picture(p, key_of("i"), tool == "wi_image" and COMFY, caption, p.get("saved") or ""))
                 elif kind == "error" and (p.get("kind") == "aborted" or (judging and check)):  # the user's own Stop or Deny: not a failure, and said once
                     if p.get("kind") == "aborted" and not (out and (out[-1]["kind"] == "permission" or out[-1].get("status") == "error")):
                         out.append({"kind": "note", "key": key_of("e"), "text": "Stopped."})
@@ -966,7 +1104,7 @@ class Permissions:
         p = self.items.get(ident)
         if not p or p["state"] != "waiting":
             return False
-        p.update(state="sending", choice=allow is True, auto=auto if allow is True and auto in ("safe", "auto", "always", "all", "local", "tmux") else "")
+        p.update(state="sending", choice=allow is True, auto=auto if allow is True and auto in ("safe", "auto", "always", "all", "local", "tmux", "web") else "")
         return True
 
     def failed(self, ident):
@@ -1001,10 +1139,12 @@ class Permissions:
 # ---- attachments and the screenshot
 
 GEOMETRY = re.compile(r"[0-9]{1,5},[0-9]{1,5} [0-9]{1,5}x[0-9]{1,5}")
+REFERENCE_TYPES = ("image/png", "image/jpeg", "image/webp")  # Match wi.image.kind_of.
+GIF_REFERENCE = "GIFs work in chat. Choose a PNG, JPEG or WebP image as a reference."
 
 
-def check_attachment(path, limit, held=()):
-    """{"path", "name", "size"} for a picture that may be attached; ValueError with words for the user otherwise."""
+def check_attachment(path, limit, held=(), reference=False):
+    """A picture chip with its detected type, so switching modes can check it without reopening the file."""
     name = one_line(os.path.basename(str(path)), 60) or "image"
     if len(held) >= engine.MAX_FILES:
         raise ValueError(f"At most {engine.MAX_FILES} pictures can be attached.")
@@ -1021,9 +1161,11 @@ def check_attachment(path, limit, held=()):
         raise ValueError(f"“{name}” is already attached.")
     if info.st_size > limit:
         raise ValueError(f"“{name}” is larger than {limit // 1024:,} KB.")
-    if not engine.sniff(head):
+    if not (mime := engine.sniff(head)):
         raise ValueError(f"“{name}” is not a PNG, JPEG, WebP or GIF image.")
-    return {"path": real, "name": name, "size": info.st_size}
+    if reference and mime not in REFERENCE_TYPES:
+        raise ValueError(GIF_REFERENCE)
+    return {"path": real, "name": name, "size": info.st_size, "mime": mime, "kind": "image"}
 
 
 def picture_size(path):
@@ -1073,11 +1215,12 @@ def region(output):
     return text if GEOMETRY.fullmatch(text) else None
 
 
-def shot_file(cache):
-    """A new 0600 file under the engine's cache for grim to fill."""
+def shot_file(cache, clipboard=None):
+    """A new 0600 file for a region capture or a clipboard picture."""
     folder = Path(cache) / "wi-attach"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    target = folder / f"screenshot-{time.strftime('%H%M%S')}-{os.urandom(3).hex()}.png"
+    prefix, suffix = ("clipboard", engine.IMAGES[clipboard]) if clipboard else ("screenshot", ".png")
+    target = folder / f"{prefix}-{time.strftime('%H%M%S')}-{os.urandom(3).hex()}{suffix}"
     os.close(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
     return target
 
@@ -1184,7 +1327,7 @@ def check_file(path, limit, held=(), home=None, readable=None, images_only=False
     except (OSError, TypeError, ValueError):
         picture = True                                          # the picture check words why it cannot be read
     if picture or images_only:
-        return {**check_attachment(path, limit, [h for h in held if h.get("kind") != "document"]), "kind": "image"}
+        return check_attachment(path, limit, [h for h in held if h.get("kind") != "document"], reference=images_only)
     return check_document(path, held, home, readable)
 
 
@@ -1307,7 +1450,7 @@ def versions(messages):
                         lines = (tool.get("output") or "").splitlines()
                         told = CAPTION.fullmatch(lines[1].strip()) if len(lines) > 1 else None
                         words = TOOL_PROMPT.fullmatch(tool.get("input") or "")
-                        out.append({"key": f"{mid}:i{count - 1}", "path": saved_path(tool.get("output")) or p["path"], "prompt": plain(words[1] if words else "").rstrip("… "),
+                        out.append({"key": f"{mid}:i{count - 1}", "path": p["path"], "prompt": plain(words[1] if words else "").rstrip("… "),
                                     "preset": told[1] if told else None, "size": None, "seed": int(told[2]) if told else None, "ref": None, "strength": None})
     return out
 
@@ -1337,8 +1480,9 @@ KEYS = (
     ("Ctrl+L", "input", "Focus the input", "Window"),
     ("Ctrl+/", "shortcuts", "Show these keys", "Window"),
     ("F1", "capabilities", "Show what the assistant can do", "Window"),
+    ("F11", "fullscreen", "Toggle fullscreen for the chat or image preview", "Window"),
     ("Escape", "hide", "Close what is open on top, else hide the window", "Window"),
-    ("Alt+A", "allow", "Allow the waiting request (never one that leaves this device: that is a click)", "Requests"),
+    ("Alt+A", "allow", "Allow a request except remote work or a new host or tmux connection", "Requests"),
     ("Alt+D", "deny", "Deny the waiting request", "Requests"),
     ("Alt+Left", "older", "Image mode: the picture made before", "Pictures"),
     ("Alt+Right", "newer", "Image mode: the picture made after", "Pictures"),
@@ -1437,20 +1581,26 @@ def tool_runs(name, effect, mode, review=False):
     """Whether a tool runs by itself or asks, in a few words: the engine's rule for it, then this window's approval mode."""
     if name == "tmux_build":
         return "asks to connect this chat to a session, then runs until disconnected"
+    if name in PRIVATE_READS:
+        return "runs by itself" if effect == "allow" else "asks every time"
+    if name in BROWSER_ACTS:
+        return "asks every time"
+    if isinstance(name, str) and name.startswith("browser_"):
+        return "requires web permission in this chat" if name in ("browser_open", "browser_read") else "asks every time"
+    if name == "wi_desk_act" and mode in ("smart", "auto", "all"):
+        return "arranges windows automatically, web access requires permission in this chat"
     if effect == "allow":
         return "runs by itself"
     if name == engine.WORK_TOOL:
         local = {"auto": "runs local sandbox tasks in all chats", "all": "runs here unasked in this conversation"}
         return local.get(mode, "asks every time") + "; a remote model is always its own click"
-    if name in BROWSER_ACTS:
-        return "asks every time"
     if mode == "all":
         return "runs by itself in this conversation"
     if mode not in ("smart", "auto"):
         return "asks first"
     if name == "wi_image":
         return "asks first, with the prompt to review" if review else "runs by itself"
-    return "windows and plain web pages by itself, anything else asks" if name == "wi_desk_act" else "asks first"
+    return "asks first"
 
 
 def capability_page(caps, mode, review=False):
@@ -1458,7 +1608,7 @@ def capability_page(caps, mode, review=False):
     wi.engine.capabilities) and this window's approval mode. Every word that came from a configuration is cleaned."""
     caps = caps if isinstance(caps, dict) else {}
     some = lambda key: [v for v in caps.get(key) or [] if isinstance(v, dict)]
-    out = [("Models", [label_text(m) + ("  ·  default" if m.get("default") else "") + ("" if m.get("available") else "  ·  not installed") for m in some("models")]
+    out = [("Models", [menu_text(m) + ("  ·  default" if m.get("default") else "") for m in some("models")]
             or ["No model is configured."])]
     work = some("work_models")
     out.append(("Work models (what a hand-off to the work tool runs on)",
@@ -1477,14 +1627,15 @@ def capability_page(caps, mode, review=False):
     out.append(("Where things are kept", [f"{title}: {one_line(places.get(key), 200) or 'not set'}" for title, key in
                                           (("Conversations", "conversations"), ("Pictures", "pictures"), ("Work results", "work"))]))
     remote = [label_text(m) for m in work if m.get("remote")]
-    privacy = ["The assistant's model, its tools, memory search, pictures and local work all run on this device."]
+    privacy = ["The assistant's model, memory search and local work run on this device.",
+               "Web requests can send addresses and search terms to sites. Each chat needs its own web permission."]
+    if any(m.get("host") for m in some("models")):
+        privacy[0] = ("New chats start on this device. Connecting a chat to another host shares context including "
+                      "previous messages, attachments, paths and tool results with that host.")
+    if remote:
+        privacy.append(f"Sending tasks and files to a remote work model ({', '.join(remote)}) always requires a click on Send.")
     if any(t.get("name") == "tmux_build" for t in tools):
         privacy.append("Pane search and indexing are local. Commands in a connected tmux session run as you and can access files and the network.")
-        if remote:
-            privacy.append(f"Sending tasks and files to a remote work model ({', '.join(remote)}) always requires a click on Send.")
-    else:
-        privacy.append(f"Only a hand-off to a remote work model ({', '.join(remote)}) leaves it, with its task and the files it reads, and only when you click Send."
-                       if remote else "No remote work model is configured: nothing can leave this device.")
     out.append(("What stays on this device", privacy))
     return out
 
@@ -1592,11 +1743,12 @@ class Engine:
         return image.open_ui(self.env)
 
     def presets(self):
-        """{"names", "default", "strength": {name: its default strength, or None when it takes no reference to change}}."""
+        """Preset names, labels, default and strength (None when the slider does not apply)."""
         from wi import image
         cfg = config.load(self.env)
         names, able = image.presets(cfg), image.with_reference(cfg)
-        return {"names": names, "default": image.default_preset(names) if names else "",
+        return {"names": names, "default": image.default_preset(names) if names else "", "edits": image.edit_presets(cfg),
+                "labels": {n: image.preset_label(cfg, n) for n in names},
                 "strength": {n: image.options(cfg, n)["strength"] if n in able and image.options(cfg, n)["reference"] == "init" else None for n in names}}
 
     def approval(self):

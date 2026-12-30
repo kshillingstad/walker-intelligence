@@ -37,6 +37,17 @@
 
 /* Keep the input, approval tray and action buttons on the same grid. */
 .assistant .card, .assistant .inputrow { background: @wi_base01; border: 1px solid @wi_base03; border-radius: 12px; padding: 10px 12px; }
+.assistant .card switch {
+  background: @wi_base00; border: 1px solid @wi_base03; border-radius: 16px;
+  padding: 2px; min-width: 40px; min-height: 20px;
+}
+.assistant .card switch:checked { background: @wi_base0C; border-color: @wi_base0C; }
+.assistant .card switch slider {
+  background: @wi_base04; border: none; box-shadow: none; border-radius: 50%;
+  min-height: 18px; min-width: 18px;
+}
+.assistant .card switch:checked slider { background: @wi_base00; }
+.assistant .card switch:focus-visible { outline: 2px solid @wi_base0D; outline-offset: 2px; }
 .assistant .inputrow:focus-within { border-color: @wi_base0D; }
 .assistant .field { background: @wi_base00; border-radius: 8px; padding: 6px 8px; }
 .assistant textview, .assistant textview text { background: transparent; color: @wi_base06; caret-color: @wi_base06; }
@@ -47,9 +58,16 @@
 .assistant .remote-banner { border-radius: 12px; padding: 8px 12px; }
 .assistant .leaves, .assistant .leaving .request-heading { color: mix(@wi_base08, @wi_base06, 0.7); font-weight: bold; }
 .assistant dropdown > button { font-size: 13px; padding: 4px 10px; }
-.assistant button.quiet, .assistant menubutton.quiet > button { color: @wi_base04; font-size: 13px; padding: 3px 8px; background: transparent; }
+.assistant dropdown popover listview { background: transparent; color: @wi_base06; }
+.assistant dropdown popover row:hover { background: @wi_base03; }
+.assistant dropdown popover row:selected { background: @wi_base02; color: @wi_base0C; }
+.assistant dropdown popover row image { margin-left: 10px; }
+.assistant button.quiet, .assistant menubutton.quiet > button,
+.assistant dropdown.image-picker > button { color: @wi_base04; font-size: 13px; padding: 3px 8px; background: transparent; }
+.assistant dropdown.image-picker > button > box > stack > row { padding: 0; }
 .assistant button.round, .assistant menubutton.round > button { padding: 5px; min-width: 24px; background: transparent; }
 .assistant button.quiet:hover, .assistant menubutton.quiet > button:hover,
+.assistant dropdown.image-picker > button:hover, .assistant dropdown.image-picker > button:checked,
 .assistant button.round:hover, .assistant menubutton.round > button:hover { background: @wi_base02; color: @wi_base06; }
 .assistant button.round:checked, .assistant menubutton.automatic > button { background: alpha(@wi_base0C, 0.16); color: @wi_base0C; }
 .assistant button.latest { background: @wi_base02; border-color: @wi_base03; border-radius: 18px; margin-bottom: 6px; font-size: 13px; }
@@ -58,3 +76,7 @@
 .assistant button.destructive-action:hover { background: mix(@wi_base00, @wi_base08, 0.68); }
 .assistant button.thumb { padding: 2px; border-radius: 6px; background: transparent; }
 .assistant button.thumb.chosen { background: @wi_base0C; }
+.assistant button.picture-button { padding: 0; border: 0; background: transparent; }
+.assistant button.picture-button:hover { outline: 2px solid @wi_base0C; }
+.assistant .picture-preview { background: shade(@wi_base00, 0.58); }
+.assistant .picture-bar { background: @wi_base00; padding: 8px 12px; border-bottom: 1px solid @wi_base02; }

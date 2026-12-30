@@ -6,30 +6,15 @@ import re
 import stat
 import time
 
-from wi import asks, config, logs, semantic, tmux
+from wi import asks, config, indexing, semantic, tmux
 from wi.result import WiError
+from wi.tmux import redact
 
 FILE = "tmux-index.json"
 MAX_PANES, CAPTURES, EMBEDDINGS = 32, 8, 2
 TAIL, EXCERPT, LIMIT = 2400, 700, 2 << 20
 MAX_AGE = 120  # Drop abandoned snapshots even when the indexer was killed.
 POLL_BUDGET = 1.5  # Do not start another capture or embedding after this many seconds.
-# A terminal may show short or all-numeric credentials, which the general log reader treats as counters.
-SENSITIVE = re.compile(r"""(?:pass(?:word|phrase|wd)|pwd|secret|token|api[-_]?key|credentials?)["']?[ \t]*[:=]""", re.I)
-OPAQUE = re.compile(r"[A-Za-z0-9_.-]{160,}")
-
-
-def redact(text):
-    """Strip terminal controls and likely secrets before indexing, embedding or returning text to chat."""
-    text = logs.normalise(text.split("\n"))
-    # A capture can start halfway through a printed key.
-    first_key = re.search(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----", text)
-    if first_key and first_key[1] == "END":
-        text = logs.REDACTED + text[first_key.end():]
-    # Don't feed huge unbroken strings (encoded payloads, generated identifiers) to the log regexes.
-    lines = [logs.REDACTED if len(line) > logs.LONG or SENSITIVE.search(line) else OPAQUE.sub(logs.REDACTED, line)
-             for line in text.split("\n")]
-    return logs.redact("\n".join(lines))[0].strip()
 
 
 def clear(env=None):
@@ -37,8 +22,10 @@ def clear(env=None):
         (base / FILE).unlink(missing_ok=True)
 
 
-def _enabled(cfg):
-    return cfg.get("tmux_enabled") is True and not config.paused(cfg)
+def _enabled(cfg, env=None):
+    # The assistant can pause indexing while a pane is being captured or embedded.
+    return (cfg.get("tmux_enabled") is True and cfg.get("tmux_index_enabled", True) is True
+            and not config.paused(cfg) and indexing.enabled("terminal", env))
 
 
 def _vector(value):
@@ -71,7 +58,7 @@ def _load(path):
 
 
 def _current(cfg, env, capture):
-    if not _enabled(cfg):
+    if not _enabled(cfg, env):
         clear(env)
         return None, {}, {}
     base = asks.folder(env, create=capture)
@@ -91,14 +78,18 @@ def _current(cfg, env, capture):
     for key, row in saved.items():
         if (key in live and isinstance(row, dict) and asks.number(row.get("at")) and 0 <= now - row["at"] <= MAX_AGE
                 and isinstance(row.get("text"), str) and len(row["text"]) <= TAIL):
-            rows[key] = {"at": row["at"], "text": row["text"], "vector": _vector(row.get("vector"))}
-    if not capture and len(rows) != len(saved):
+            # A live cache can survive an upgrade to stricter filters. Don't
+            # search, reuse or re-embed a vector made from the previous text.
+            text = redact(row["text"])[-TAIL:]
+            vector = _vector(row.get("vector")) if text == row["text"] else []
+            rows[key] = {"at": row["at"], "text": text, "vector": vector}
+    if not capture and rows != saved:
         _store(path, rows, cfg, env)
     return path, live, rows
 
 
 def _store(path, rows, cfg, env):
-    if not rows or not _enabled(cfg):
+    if not rows or not _enabled(cfg, env):
         clear(env)
         return
     data = json.dumps(rows, separators=(",", ":"))
@@ -106,7 +97,7 @@ def _store(path, rows, cfg, env):
         asks.write(path, data)
     else:
         clear(env)
-    if not _enabled(cfg):
+    if not _enabled(cfg, env):
         clear(env)
 
 
@@ -120,7 +111,7 @@ def refresh(cfg, env=None):
     for key in sorted(live, key=lambda k: rows.get(k, {}).get("at", -1))[:CAPTURES]:
         if time.monotonic() >= deadline:
             break
-        if not _enabled(cfg):
+        if not _enabled(cfg, env):
             clear(env)
             return empty
         try:
@@ -139,14 +130,14 @@ def refresh(cfg, env=None):
         for row in pending[:EMBEDDINGS]:
             if time.monotonic() >= deadline:
                 break
-            if not _enabled(cfg):
+            if not _enabled(cfg, env):
                 clear(env)
                 return empty
             row["vector"] = _embed(socket, row["text"])
             if not row["vector"]:
                 break  # The local model is unavailable. Keep lexical search working.
     _store(path, rows, cfg, env)
-    if not _enabled(cfg):
+    if not _enabled(cfg, env):
         return empty
     return {"panes": len(live), "indexed": sum(bool(r["text"]) for r in rows.values()),
             "embedded": sum(bool(r["vector"]) for r in rows.values())}
@@ -155,8 +146,8 @@ def refresh(cfg, env=None):
 def search(query, cfg, env=None, limit=5):
     """Rank live panes by term coverage and optional local similarity. Send only an excerpt to the caller."""
     _, live, rows = _current(cfg, env, False)
-    query = redact(query[:400])
-    if not _enabled(cfg):
+    query = redact(query)[:400]
+    if not _enabled(cfg, env):
         clear(env)
         return []
     if not query or not rows:
@@ -185,7 +176,7 @@ def search(query, cfg, env=None, limit=5):
         hit = {"session": pane["session"], "name": name, "pane": pane["pane"], "window": pane["window"],
                "text": row["text"][start:start + EXCERPT]}
         hits.append((score, row["at"], hit))
-    if not _enabled(cfg):
+    if not _enabled(cfg, env):
         clear(env)
         return []
     hits.sort(key=lambda match: match[:2], reverse=True)

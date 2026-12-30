@@ -193,6 +193,13 @@ class Redaction(Base):
         self.assertIn("[redacted]", r["evidence"][0]["text"])
         self.assertIn("password=[redacted]", r["evidence"][0]["text"])
 
+    def test_credentials_never_reach_evidence_or_diagnostics(self):
+        data = b"error: login failed PIN: 0731, OTP=038195, password=8216, PresharedKey = demo/key+only=\n"
+        for flags in ((), ("--json",)):
+            _, out, err = self.run_wi(*flags, data=data)
+            self.assertIn("[redacted]", out)
+            self.assertNotRegex(out + err, "0731|038195|8216|demo/key")
+
     def test_ordinary_hashes_and_store_paths_survive(self):
         path = "/nix/store/" + "f" * 32 + "-sk-tools-1.0"
         sha = "0123456789abcdef" * 4
@@ -428,6 +435,59 @@ if __name__ == "__main__":
 
 
 class WiderRedaction(unittest.TestCase):
+    def test_labeled_codes_and_numeric_credentials(self):
+        cases = (
+            ("PIN: 0731", "0731"), ("Your pin is: 0038", "0038"), ("device_pin='9131'", "9131"),
+            ("Enter PIN for key: 8374", "8374"), ("PIN (Yubikey): 2345", "2345"),
+            ("OTP 031287", "031287"), ('{"totp":"08165432"}', "08165432"), ("otp_code=123 456", "456"),
+            ("Your one-time code is 193-413.", "413"), ("Security code: 00 15", "15"),
+            ("2FA code 1304", "1304"), ("Verification code: 2279", "2279"),
+            ("password=12", "12"), ("DB_PASS=12345678", "12345678"), ('"password": "0001"', "0001"),
+            ("password=123-test", "test"), ("passphrase is 0039", "0039"), ("passwd 04", "04"),
+            ("PIN=**5912", "5912"), ("password=$0173", "0173"),
+            ("PresharedKey = abc/XYZ+=", "abc/XYZ"), ("PrivateKey=DemoKeyValue", "DemoKeyValue"),
+            ('{"pre_shared_key":"masked_demo="}', "masked_demo"), ("pre-shared key: DemoKey", "DemoKey"),
+            ("Private Key = demo123=", "demo123"), ("WG_PSK=demo123=", "demo123"),
+        )
+        for text, secret in cases:
+            masked, count = logs.redact(text)
+            self.assertEqual(count, 1)
+            self.assertNotIn(secret, masked)
+            self.assertEqual(logs.redact(masked), (masked, 0))
+            self.assertTrue(logs.contains_credentials(text))
+
+    def test_unlabeled_codes_in_output_and_clipboard(self):
+        text = "012349\npaste (913450) here\n111-222\n123 765\n"
+        masked, count = logs.redact(text)
+        self.assertEqual(count, 4)
+        self.assertEqual(masked, "[redacted]\npaste ([redacted]) here\n[redacted]\n[redacted]\n")
+        self.assertTrue(logs.contains_credentials("12\x1b[32m3456\x1b[0m\rready"))
+        self.assertTrue(logs.contains_credentials("O\u200bTP 0003"))
+        self.assertTrue(logs.contains_credentials("PIN:\r\n  0034"))
+        self.assertFalse(logs.contains_credentials("Tests passed."))
+
+    def test_values_on_following_lines_keep_log_numbers(self):
+        sample = "PIN:\n0341\nPresharedKey =\n  demo_key_value=\nverification code:\n3172\nerror: missing file\n"
+        masked, count = logs.redact(sample)
+        self.assertEqual(count, 3)
+        self.assertEqual(masked.splitlines(), ["PIN:", "[redacted]", "PresharedKey =", "  [redacted]",
+                                               "verification code:", "[redacted]", "error: missing file"])
+        self.assertNotIn("0234", logs.redact("Password:\n  OTP: 0234")[0])
+
+    def test_browser_field_descriptor_has_no_password(self):
+        field = "{Password: password}(F2)"
+        self.assertEqual(logs.redact(field), (field, 0))
+        for text in ("password=password}(F2)", "Password: password}(F2)", "{Password: password123}(F2)",
+                     "{Password: password}(F2) password=4567", '{Password: "password}(F2)"'):
+            self.assertTrue(logs.contains_credentials(text))
+
+    def test_counters_hashes_and_build_numbers_survive(self):
+        text = ("build #123456, line 246820, 238415 bytes, max_tokens=230897, tokens: 123456, pid=281234\n"
+                "commit 210943, requests=173215, 7654321, /nix/store/abcdef123456xyz, token_count=321000, tokens_used=123456")
+        self.assertEqual(logs.redact(text), (text, 0))
+        self.assertFalse(logs.contains_credentials(text))
+        self.assertEqual(logs.redact("PIN=217486 bytes")[0], "PIN=[redacted] bytes")
+
     def test_common_secret_shapes(self):
         from wi.logs import redact
         cases = {

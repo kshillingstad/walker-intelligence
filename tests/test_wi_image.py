@@ -477,6 +477,28 @@ class RunnerCase(unittest.TestCase):
 
 
 class Backend(RunnerCase):
+    def test_model_labels_use_only_the_main_checkpoint(self):
+        self.write(image_runner_presets={
+            "fast": ["-m", "/models/schnell-aio-q6_K.gguf"],
+            "quality": ["--diffusion-model", "/models/flux1-dev-q6_K.gguf", "--vae", "/models/ae.safetensors"],
+            "edit": ["--model", "/models/flux1-kontext-dev-Q6_K.gguf"],
+            "draft": ["-m", "/models/FLUX.2-klein-4B-q6_K.gguf"],
+            "detail": ["--diffusion-model", "/models/flux-3-image-klein-Q8_0.gguf"],
+            "poster": ["--diffusion-model", "/models/z_image_turbo-Q6_K.gguf"],
+            "other": ["--vae", "/models/flux1-dev-Q6.gguf", "-m", "/private/schnell/mine.gguf"],
+            "custom": ["-m", "/private/mine.gguf"]},
+            image_runner_options={"custom": {"label": " My model "}, "other": {"label": "bad\nlabel"}, "edit": {"label": "x" * 41}})
+        cfg = config.load(self.env)
+        self.assertEqual([image.preset_label(cfg, name) for name in image.presets(cfg)],
+                         ["FLUX.1 Schnell · Fast", "FLUX.1 Dev · Quality", "FLUX.1 Kontext · Edit", "FLUX.2 Klein 4B · Draft",
+                          "FLUX 3 Klein · Detail", "Z-Image Turbo · Poster", "other", "My model"])
+        self.assertEqual(self.calls(), [])
+
+    def test_comfyui_label_follows_the_workflow_checkpoint(self):
+        self.write(image_backend="comfyui", image_models={"fast": "unknown.safetensors"})
+        cfg = config.load(self.env)
+        self.assertEqual([image.preset_label(cfg, name) for name in image.presets(cfg)], ["fast", "FLUX.1 Dev · Quality"])
+
     def test_default_follows_the_runner_and_can_be_forced(self):
         load = lambda **data: (self.cfg.write_text(json.dumps(data)), config.load(self.env))[1]
         self.assertEqual((load()["image_backend"], load()["image_runner"]), ("comfyui", ""))
@@ -541,6 +563,16 @@ class Runner(RunnerCase):
         self.assertEqual(set(out), {"path", "prompt", "preset", "size", "width", "height", "seed", "seconds", "retried"})
         self.assertEqual((out["seed"], out["retried"], out["width"]), (77, False, 1024))
         self.assertEqual(steps, ["Loading the model…", "Step 1 of 4", "Step 2 of 4", "Step 3 of 4", "Step 4 of 4", "Decoding…"])
+
+    def test_cuda_progress_skips_vae_setup_and_weight_loading(self):
+        steps = []
+        feed = image.watcher(steps.append)
+        feed("[I] using VAE for encoding / decoding --- component_builders.cpp:187\n")
+        feed("\r |###| 33/196 -   1.04GB/s\r |==>| 1/2 -   1.41s/it\r |===| 2/2 -   1.66it/s\n")
+        feed("[I] sample completed in 3.30 s --- executor.cpp:22\n")
+        self.assertEqual(steps, ["Loading the model…", "Step 1 of 2", "Step 2 of 2", "Decoding…"])
+        error = image.runner_error(1, "[E] unsupported model --- loader.cpp:4\n[E] setup failed --- main.cpp:5")
+        self.assertIn("unsupported model", str(error))
 
     def test_bad_inputs_never_start_the_program(self):
         for args in (("",), ("x" * 6001,), ("x" * 9000,), ("a\0b",), ("x", "huge"), ("x", "fast", "round"), ("x", "fast", "square", -1),
@@ -933,6 +965,29 @@ class RunnerCommands(RunnerCase):
         self.assertEqual(list(json.loads(self.cli(["status", "--json"])[1])["result"]["presets"]), ["sketch", "poster"])
         self.write()
         self.assertEqual(self.cli(["--quality", "--seed", "7", "a fox"])[1].split(" · ")[1], "quality")    # the old flag still names its preset
+
+    def test_retired_edit_preset_only_resolves_to_an_instruction_capable_quality(self):
+        ref = self.root / "reference.png"
+        ref.write_bytes(picture(768, 1344))
+        args = ["--preset", "edit", "--ref", str(ref), "--json", "a fox"]
+        edits = {"quality": {"reference": "edit"}}
+        for settings in ({}, {"image_runner_options": {"quality": {"reference": False}}},
+                         {"image_runner_options": edits, "image_runner_presets": {"fast": self.fast}},
+                         {"image_runner_options": edits, "image_backend": "comfyui"}):
+            self.write(**settings)
+            self.assertEqual(self.cli(args)[0], USAGE)
+        self.assertFalse(self.calls())
+        self.write(image_runner_options=edits)
+        result = json.loads(self.cli(args)[1])["result"]
+        self.assertEqual(result["preset"], "quality")
+        self.assertEqual(self.calls()[-1]["argv"][:len(self.quality) + 1], self.quality + ["-r"])
+        self.assertEqual(json.loads(Path(result["path"]).with_suffix(".json").read_text())["preset"], "quality")
+        self.assertEqual(image.presets(config.load(self.env)), ["fast", "quality"])
+        self.assertEqual(json.loads(self.cli(args[2:])[1])["result"]["preset"], "fast")  # direct requests keep their default
+        self.assertIn("-i", self.calls()[-1]["argv"])
+        self.write(image_runner_options=edits, image_runner_presets={"edit": self.fast, "quality": self.quality})
+        self.assertEqual(json.loads(self.cli(args)[1])["result"]["preset"], "edit")
+        self.assertIn("-i", self.calls()[-1]["argv"])
 
     def test_generate_and_errors_through_the_command(self):
         code, out, err = self.cli(["--tall", "--seed", "7", "a fox"])

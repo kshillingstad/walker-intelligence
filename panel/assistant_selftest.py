@@ -115,7 +115,48 @@ def selftest(app, win, backend, shot):
         check("8080" in tool.got.get_text() and "docker.ports" in tool.asked.get_text(), "an opened tool shows input and output")
         yield lambda: drawn("image").buttons, "the picture is decoded off the main loop and then shown"
         picture = drawn("image")
-        check(list(picture.buttons) == ["folder", "path", "comfy"], "picture buttons")
+        check(list(picture.buttons) == ["folder", "path", "viewer", "comfy"], "picture buttons")
+        picture.enlarge.emit("clicked")
+        yield lambda: win.preview.fit.get_paintable(), "a click opens the original on the same surface"
+        check(not win.on_screen(win.current) and not win.over.get_child().get_sensitive(), "the chat under a preview is not actionable")
+        win.key(None, Gdk.KEY_a, 0, Gdk.ModifierType.ALT_MASK)
+        check(not calls("reply"), "an approval shortcut cannot answer a hidden card")
+        win.preview.zoom.emit("clicked")
+        check(win.preview.scroll.get_visible() and win.preview.zoom.get_label() == "Fit", "1:1 can scroll an image larger than the window")
+        win.preview.copy.emit("clicked")
+        check(win.preview.status.get_text() == "Image copied", "Ctrl+C and Copy image use the same original pixels")
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        check(not win.preview.picture and win.preview.fit.get_paintable() is None and win.preview.actual.get_paintable() is None
+              and win.over.get_child().get_sensitive(), "Escape releases both full-size views and returns to the chat")
+        picture.copy_button.emit("clicked")
+        yield lambda: win.copy_notice.get_text() == "Image copied", "Copy image on the inline card"
+        from panel import pictures
+        selected, launched = [], []
+
+        class Viewer:
+            def launch(self, files, context):
+                launched.append([f.get_path() for f in files])
+                return True
+
+        def lookup(mime, uris):
+            selected.append((mime, uris))
+            return Viewer()
+
+        sample = backend.folder / "view #1 (test).png"
+        demo.png(sample)
+        replacement = backend.folder / "replaced.png"
+        demo.png(replacement)
+        for browser in (True, False):
+            pictures.open_external({"saved": str(replacement), "path": str(sample)}, browser, lookup)
+        check(selected == [("text/html", True), ("image/png", False)] and launched == [[str(sample)]] * 2,
+              "the browser and viewer get the displayed file even when a different saved path exists")
+        bad = sample.with_suffix(".html")
+        demo.png(bad)
+        try:
+            pictures.open_external({"path": str(bad)}, True, lookup)
+            check(False, "an HTML file with image bytes was launched")
+        except WiError:
+            check(len(launched) == 2, "reject a mismatched extension before handing off a file")
         check(picture.caption.get_text() == "fast preset" and picture.caption.get_visible(), "a picture the model made names its preset")
         picture.buttons["path"].emit("clicked")
         check(win.copied.endswith("made.png"), "Copy path")
@@ -201,6 +242,50 @@ def selftest(app, win, backend, shot):
         yield lambda: win.voice == "idle" and win.text() == "what is on workspace two", "spoken words land in the entry, unsent"
         check(len(calls("send")) == 2, "voice sends nothing by itself")
         win.buffer.set_text("")
+        clipboard = win.entry.get_clipboard()
+        clipboard.set_content(Gdk.ContentProvider.new_for_value("Describe this"))
+        win.entry.emit("paste-clipboard")
+        yield lambda: win.text() == "Describe this", "the composer still pastes ordinary text"
+        png = GLib.Bytes.new((backend.folder / "made.png").read_bytes())
+        clipboard.set_content(Gdk.ContentProvider.new_union([Gdk.ContentProvider.new_for_bytes("image/png", png),
+                                                             Gdk.ContentProvider.new_for_value("https://example.com/image.png")]))
+        win.entry.emit("paste-clipboard")
+        win.send()
+        check(not win.go.get_sensitive() and len(calls("send")) == 2, "Enter cannot race ahead of the clipboard image")
+        yield lambda: len(win.chips) == 1 and not win.pasting, "pasting a picture attaches it"
+        pasted = Path(win.chips[0]["path"])
+        check(win.text() == "Describe this" and win.chips[0]["ours"] and pasted.read_bytes() == png.get_data()
+              and pasted.stat().st_mode & 0o777 == 0o600, "image bytes win over a browser URL and stay private")
+        win.unattach(win.chips[0])
+        check(not pasted.exists(), "removing a pasted picture removes its temporary file")
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(b"not an image")))
+        win.entry.emit("paste-clipboard")
+        yield lambda: not win.pasting and "unreadable" in win.note.get_text(), "invalid image bytes are never attached as text"
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/png", png))
+        backend.limit = lambda: 32
+        win.paste_image()
+        yield lambda: not win.pasting and "larger" in win.note.get_text(), "Paste image respects the attachment limit"
+        del backend.limit
+        win.paste_image()
+        win.set_image_mode(True)
+        yield lambda: not win.pasting and "mode changed" in win.note.get_text(), "a late paste cannot land in a different mode"
+        win.set_image_mode(False)
+        check(not win.chips and not list(pasted.parent.iterdir()) and win.text() == "Describe this", "failed pastes leave no files or chips and preserve the draft")
+        gif = GLib.Bytes.new(bytes.fromhex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"))
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/gif", gif))
+        win.entry.emit("paste-clipboard")
+        yield lambda: len(win.chips) == 1 and win.chips[0]["mime"] == "image/gif", "a GIF can be pasted into chat"
+        win.imaging.set_active(True)
+        check(not win.image_mode and not win.imaging.get_active() and win.note.get_text() == model.GIF_REFERENCE
+              and len(win.chips) == 1 and Path(win.chips[0]["path"]).is_file(), "a GIF stays attached to chat when image mode is refused")
+        win.unattach(win.chips[0])
+        mislabeled = backend.folder / "animation.png"
+        mislabeled.write_bytes(gif.get_data())
+        win.say()
+        win.use_reference(str(mislabeled))
+        yield lambda: win.note.get_text() == model.GIF_REFERENCE, "Use as reference checks the bytes before switching modes"
+        check(not win.image_mode and not win.chips and win.text() == "Describe this", "an invalid reference leaves the draft in chat")
+        win.buffer.set_text("")
         win.attach_file(str(backend.folder / "made.png"))
         yield lambda: [c["name"] for c in win.chips] == ["made.png"], "a picture becomes a chip"
         win.unattach(win.chips[0])
@@ -223,12 +308,27 @@ def selftest(app, win, backend, shot):
 
         # Image mode: the words go to the image program, not the model.
         yield lambda: win.presets["names"] == ["fast", "quality", "sketch"], "the image presets are read"
-        check(not win.imagerow.get_visible() and win.placeholder.get_text() == model.ASK, "image mode starts off")
+        check(not win.imagerow.get_visible() and not win.preset_menu.get_visible() and win.placeholder.get_text() == model.ASK, "image mode starts off")
         win.imaging.set_active(True)
         names = [win.preset_menu.get_model().get_string(n) for n in range(3)]
         check(win.image_mode and win.placeholder.get_text() == model.DESCRIBE and win.imagerow.get_visible() and win.preset_menu.get_visible(), "the toggle turns it on")
-        check(names == ["fast", "quality", "sketch"] and win.preset_menu.get_selected() == 0 and win.preset == "fast", f"the presets are listed, the default chosen: {names}")
+        check(not win.picker.get_visible() and not win.worker.get_visible() and win.picker.get_parent() == win.preset_menu.get_parent(),
+              "the image picker takes the place of the chat and work models")
+        check(names == ["FLUX.1 Schnell · Fast", "FLUX.1 Dev · Quality", "sketch"] and win.preset_menu.get_selected() == 0 and win.preset == "fast",
+              f"the presets are listed by label, the default chosen: {names}")
         check(not win.refrow.get_visible(), "no strength without a reference")
+        clipboard.set_content(Gdk.ContentProvider.new_for_value(Gdk.Texture.new_from_bytes(png)))
+        win.paste_image()
+        yield lambda: len(win.chips) == 1 and win.refrow.get_visible(), "a GTK clipboard texture works as an image-mode reference"
+        previous = win.chips[0]
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/gif", gif))
+        win.entry.emit("paste-clipboard")
+        yield lambda: not win.pasting and win.note.get_text() == model.GIF_REFERENCE, "image mode refuses GIF paste"
+        win.say()
+        win.attach_files([str(mislabeled)])
+        yield lambda: win.note.get_text() == model.GIF_REFERENCE, "a dropped GIF with a PNG name is refused"
+        check(win.chips == [previous] and Path(previous["path"]).is_file(), "invalid replacements preserve the reference and its file")
+        win.unattach(win.chips[0])
         sends = len(calls("send"))
         win.buffer.set_text("a red cube on a white table")
         win.send()
@@ -238,7 +338,7 @@ def selftest(app, win, backend, shot):
         check(calls("image") == [("image", win.current, "a red cube on a white table", "fast", None, None, None)] and len(calls("send")) == sends,
               "the words went to the image program whole, and nothing to the model")
         yield lambda: drawn("image").buttons, "the made picture is shown"
-        check(drawn("image").caption.get_text() == "fast · 0.4 s" and list(drawn("image").buttons) == ["folder", "path"], "its caption names the preset")
+        check(drawn("image").caption.get_text() == "fast · 0.4 s" and list(drawn("image").buttons) == ["folder", "path", "viewer"], "its caption names the preset")
         first = widgets()
         win.buffer.set_text("a slow picture")
         win.send()
@@ -308,7 +408,8 @@ def selftest(app, win, backend, shot):
         yield lambda: not win.busy() and kinds() == ["user", "image", "check"] * 5, "of a picture"
         check(grabbed.is_file() and win.shots == [str(grabbed)], "and is kept for Try again until the window closes")
         win.imaging.set_active(False)
-        check(not win.image_mode and win.placeholder.get_text() == model.ASK and not win.imagerow.get_visible(), "the toggle turns it off")
+        check(not win.image_mode and win.placeholder.get_text() == model.ASK and not win.imagerow.get_visible()
+              and win.picker.get_visible() and not win.preset_menu.get_visible(), "leaving image mode restores the chat picker")
         made = win.current
         for step_ in model.steps_for(model.parse_args(["--image=a green ball"]))[1:]:
             win.do(step_, {"image": "a green ball"})
@@ -392,8 +493,17 @@ def selftest(app, win, backend, shot):
         check(win.approval == "smart" and win.approve.get_label() == "Smart" and card_of(one).words.get_text() == "Allowed automatically: went to workspace 3"
               and not card_of(one).card.get_visible(), "in one line, not a card")
         yield lambda: ("approval", "smart") in backend.heard and not win.busy(), "the choice is kept"
-        two = ask("wi_desk_act", action="open", url="https://example.org/docs")
-        yield lambda: card_of(two).state == "allowed" and replies()[-1] == (two, True) and card_of(two).words.get_text() == "Allowed automatically: opened example.org" and not win.busy(), "a web page opens unasked, named by its host"
+        first_page = ask("wi_desk_act", action="open", url="https://example.org/docs")
+        yield lambda: win.pending is card_of(first_page), "Smart asks before opening a web page"
+        check(win.pending.site == "https://example.org" and win.pending.allow.get_label() == "Allow once" and replies()[-1] == (one, True),
+              "the card offers one permission and names the exact site")
+        win.pending.always.emit("clicked")
+        yield lambda: win.web_banner.get_visible() and not win.busy(), "the site grant is visible in this chat"
+        check("https://example.org" in win.web_name.get_text() and "web" in win.rows()[0].tags, "trusted site and sidebar indicator")
+        two = ask("browser_open", url="https://example.org/help")
+        yield lambda: card_of(two).state == "allowed" and replies()[-1] == (two, True) and card_of(two).words.get_text() == "Allowed automatically: opened example.org" and not win.busy(), "the exact trusted site can be opened again"
+        win.revoke_web.emit("clicked")
+        check(not win.web_banner.get_visible() and not win.web_links.sites, "site trust can be revoked")
         three = ask("wi_desk_act", action="open", url="https://good.example@evil.example/")
         yield lambda: card_of(three).row.get_visible() and card_of(three).card.get_visible(), "an address with a name before the host is a card"
         yield later(), "and stays one"
@@ -481,7 +591,8 @@ def selftest(app, win, backend, shot):
         check("quality  ·  can start from a reference picture" in lines and "sketch" in lines, "presets and which take a reference")
         check("wi_query: Run a read-only system query  ·  runs by itself" in lines and "wi_work: Hand a task to a sandboxed coding agent  ·  asks every time; a remote model is always its own click" in lines
               and "browser_type: Fill a field  ·  asks every time" in lines and "wi_desk_act: Focus or move a window, or open <b>a page</b>  ·  asks first" in lines, "each tool, and whether it asks")
-        check(any(line.startswith("Only a hand-off to a remote work model (Strong <i>one</i>) leaves it") for line in lines), "and what can leave this device")
+        check(any("Sending tasks and files to a remote work model (Strong <i>one</i>)" in line for line in lines)
+              and any("Each chat needs its own web permission" in line for line in lines), "and what can leave this device")
         win.key(None, Gdk.KEY_Escape, 0, 0)
 
         # Ctrl+J: what needs the user. Waiting for approval, then finished out of sight, then still running.
@@ -632,13 +743,33 @@ def selftest(app, win, backend, shot):
         pressing = ask("browser_press_button", control="Buy now (C5)")
         yield lambda: card_of(typing).row.get_visible() and card_of(pressing).row.get_visible(), "typing and pressing are cards even under allow everything"
         check(win.pending is card_of(typing) and "1 of 2" in win.pending.heading.get_text(), "the oldest request is shown first")
-        check(card_of(typing).what.get_text() == "Type “blue kettle” into Search (F4) on shop.example.org, and run the search"
-              and card_of(pressing).what.get_text() == "Press Buy now (C5) on shop.example.org" and not card_of(pressing).always.get_visible(), "in plain words, from the request's own arguments")
+        site_note = "\nLast requested site was shop.example.org. The current page may be different."
+        check(card_of(typing).what.get_text() == "Type “blue kettle” into Search (F4) and run the search" + site_note
+              and card_of(pressing).what.get_text() == "Press Buy now (C5)" + site_note and not card_of(pressing).always.get_visible(), "the requested site may have changed")
         win.modes["ask"].emit("clicked")
         win.pending.deny.emit("clicked")
         check(win.pending is card_of(pressing), "the next card takes its place without scrolling")
         win.pending.deny.emit("clicked")
         yield lambda: not win.perms.waiting() and not win.busy(), "both are denied"
+
+        win.modes["auto"].emit("clicked")
+        page = ask("browser_open", url="https://example.org/help")
+        yield lambda: win.pending is card_of(page), "Auto alone does not enable the web"
+        check(win.auto_web.get_visible() and not win.web_banner.get_visible(), "Auto presents an explicit chat opt-in")
+        win.auto_web.emit("clicked")
+        yield lambda: card_of(page).state == "allowed" and not win.busy() and win.web_banner.get_visible(), "Auto web enabled only here"
+        reading = ask("browser_read", part=2)
+        yield lambda: card_of(reading).state == "allowed" and not win.busy(), "Auto web can continue reading this page"
+        tabs = ask("browser_tabs")
+        yield lambda: win.pending is card_of(tabs), "listing open tabs is a separate decision"
+        win.pending.deny.emit("clicked")
+        yield lambda: not win.busy() and not win.perms.waiting(), "permission denied"
+        win.revoke_web.emit("clicked")
+        reading = ask("browser_read")
+        yield lambda: win.pending is card_of(reading), "revocation restores requests immediately"
+        win.pending.allow.emit("clicked")
+        yield lambda: not win.busy() and not win.perms.waiting(), "allowing just once works"
+        check(not win.web_banner.get_visible(), "allowing once never creates a web grant")
 
         # The stand-in knows one pane. No terminal commands are sent to the computer.
         win.modes["all"].emit("clicked")
@@ -706,11 +837,16 @@ def selftest(app, win, backend, shot):
                 win.attach_file(str(path))
                 yield lambda: why in win.note.get_text(), f"refused: {why}"
         check(len(win.chips) == 3, "none of them was attached")
+        clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/png", png))
+        win.entry.emit("paste-clipboard")
+        yield lambda: len(win.chips) == 4, "a clipboard picture joins the documents and picture"
+        pasted = Path(win.chips[-1]["path"])
         win.buffer.set_text("what is the plan?")
         win.send()
         yield lambda: not win.busy() and kinds() == ["user", "image", "text", "again"][:1] + ["text", "again"], "the question is answered"
         extra = calls("extra")[-1][1]
-        check(calls("send")[-1][2:] == ("what is the plan?", (str(home / "made.png"),)), "the words and the picture go as before")
+        check(calls("send")[-1][2:] == ("what is the plan?", (str(home / "made.png"), str(pasted))) and not pasted.exists(),
+              "both pictures are sent and the clipboard file is removed")
         check(model.split_sent("x" + extra) == ("x", [{"path": str(home / "notes.md"), "name": "notes.md", "inline": True}, {"path": str(home / "table.csv"), "name": "table.csv", "inline": False}], "")
               and "\n# Plan\n\nShip on Friday.\n\n[end of attached document " in extra and "January" not in extra, "the documents follow in their fixed form: one as text, one as a path")
         check(drawn("user").words.get_text() == "what is the plan?" and [d.get_text() for d in drawn("user").docs] == ["notes.md  ·  sent as text", "table.csv  ·  for the work tool"],
@@ -723,12 +859,23 @@ def selftest(app, win, backend, shot):
         win.reviewing.set_active(True)
         check(win.review, "Review picture prompts is switched on")
         yield lambda: ("review", True) in backend.heard, "and kept"
+        original = win.presets
+        win.presets = {**original, "edits": ["quality"]}
+        fox = ask("wi_image", prompt="a fox in a hat", reference=str(home / "made.png"))
+        yield lambda: card_of(fox).row.get_visible(), "review an edit suggested by the chat model"
+        card = card_of(fox)
+        check(card.edited()[1:] == ("quality", "auto", False), "the approval previews the edit model without changing the request")
+        card.deny.emit("clicked")
+        yield lambda: calls("reply")[-1] == ("reply", fox, False) and not win.busy(), "the edit can be declined"
+        win.presets = original
         fox = ask("wi_image", prompt="a fox in a hat", preset="quality")
         yield lambda: card_of(fox).row.get_visible(), "with it a picture request is a card"
         card = card_of(fox)
         words = lambda: card.prompt.get_buffer().get_text(card.prompt.get_buffer().get_start_iter(), card.prompt.get_buffer().get_end_iter(), False)
         check(words() == "a fox in a hat" and card.preset.get_selected() == 1 and card.shape.get_selected() == 0 and card.allow.get_label() == "Make it"
               and not card.always.get_visible(), "showing the words, the preset and the shape it would use")
+        check(card.preset.get_selected_item().get_string() == "FLUX.1 Dev · Quality" and card.edited()[1] == "quality",
+              "the approval shows the model and keeps its internal name")
         pictures = len(calls("image"))
         card.allow.emit("clicked")
         yield lambda: calls("reply")[-1] == ("reply", fox, True) and not win.busy(), "unchanged, Make it allows the request as it is"
@@ -736,10 +883,15 @@ def selftest(app, win, backend, shot):
         yield lambda: card_of(fox).row.get_visible(), "asked again"
         card = card_of(fox)
         card.prompt.get_buffer().set_text("a red fox in a green hat")
+        card.preset.set_selected(1)
+        original = win.presets
+        win.presets = {**original, "names": ["quality", "sketch", "fast"]}
+        check(card.edited()[1] == "quality", "reloading the composer presets cannot retarget an open approval")
+        win.presets = original
         card.shape.set_selected(2)
         win.key(None, Gdk.KEY_a, 0, alt)
         yield lambda: len(calls("image")) == pictures + 1 and not win.busy() and kinds()[-3:] == ["user", "image", "check"], "changed, the picture is made from the user's words"
-        check(calls("reply")[-1] == ("reply", fox, False) and calls("image")[-1][2:5] == ("a red fox in a green hat", "fast", "wide")
+        check(calls("reply")[-1] == ("reply", fox, False) and calls("image")[-1][2:5] == ("a red fox in a green hat", "quality", "wide")
               and not [c for c in calls("note") if c[1] == fox], "the model's own request was denied, and its words never reached the image program")
         check(drawn("user", -1).words.get_text() == "a red fox in a green hat", "they are in the conversation as the user's")
         win.reviewing.set_active(False)
@@ -756,6 +908,12 @@ def selftest(app, win, backend, shot):
         check([v["prompt"] for v in found] == ["a red fox in a green hat", "a cube, first try", "a cube, second try"] and all(win.thumbs[v["key"]].get_tooltip_text() == v["prompt"] for v in found),
               "oldest first, each with its words on hover")
         yield lambda: all(win.thumbs[v["key"]].get_child() is not None for v in found), "each a thumbnail"
+        original = win.presets
+        win.presets = {**original, "edits": ["quality"]}
+        win.found_versions[1]["preset"] = "edit"
+        win.thumbs[found[1]["key"]].emit("clicked")
+        check(win.preset == "quality", "a saved edit selects the combined preset when the old entry is gone")
+        win.presets = original
         win.thumbs[found[1]["key"]].emit("clicked")
         check(win.text() == "a cube, first try" and win.version == found[1]["key"] and win.seed == found[1]["seed"] and win.keep.get_sensitive()
               and win.keep.get_label() == f"Keep seed {found[1]['seed']}" and win.thumbs[found[1]["key"]].has_css_class("chosen"), "a click loads that picture's request back")
@@ -882,6 +1040,120 @@ def selftest(app, win, backend, shot):
         if shot and win.win.get_mapped():
             yield lambda: time.monotonic() - began[0] > 0.6 if began else began.append(time.monotonic()), "the window settles"
             check(win.snapshot(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n", "the window's own picture is saved")
+
+        yield from private_hosts()
+
+    def private_hosts():
+        # Use only the demo engine. Capture the binding exactly as the real client would receive it.
+        client, routed = backend.client, []
+        host = {"name": "home@gemma3:12b", "host": "home", "host_label": "Home", "port": 11436, "id": "gemma3:12b",
+                "label": "Home · Gemma 3", "tools": False, "available": True, "default": False}
+        name, grant = host["name"], (host["name"], host["port"])
+        tools = {**host, "name": "home@demo:9b", "id": "demo:9b", "label": "Home · Demo", "tools": True}
+        client.offered.extend([host, tools, {**host, "name": "away@demo", "host": "away", "host_label": "Away", "port": 11437,
+                                            "id": "demo", "label": "Away · Demo", "available": False, "note": "host offline"}])
+
+        def trace(method):
+            original = getattr(client, method)
+
+            def call(*args, **kwargs):
+                routed.append((method, kwargs.pop("confirmed_host", None)))
+                return original(*args, **kwargs)
+            setattr(client, method, call)
+
+        methods = ("switch_model", "create", "send", "image_turn", "reply_permission")
+        for method in methods:
+            trace(method)
+        win.new()
+        win.load_models()
+        yield lambda: name in win.picks, "the picker lists configured hosts"
+        check(not win.picks["away@demo"].get_sensitive() and "host offline" in win.picks["away@demo"].get_label()
+              and "chat only" in win.picks[name].get_label(), "the picker distinguishes chat-only models and offline hosts")
+        win.buffer.set_text("compare these")
+        win.attach_file(str(backend.folder / "made.png"))
+        yield lambda: len(win.chips) == 1, "a draft with a picture"
+        win.picks[name].emit("clicked")
+        yield lambda: win.host_dialog, "a host selection requires confirmation"
+        check(win.host_dialog.get_modal() and win.host_dialog.get_focus() == win.host_dialog.cancel
+              and win.host_dialog.confirm.get_label() == "Connect", "the host prompt defaults to Cancel and promises no send")
+        win.host_dialog.cancel.emit("clicked")
+        yield lambda: win.host_dialog is None, "the connection can be declined"
+        check(not routed and not win.host_grants and win.text() == "compare these" and len(win.chips) == 1,
+              "declining keeps the draft local and intact")
+        win.picks[name].emit("clicked")
+        host["port"] = 11438
+        win.load_models()
+        yield lambda: any(m.get("port") == 11438 for m in win.models), "the endpoint changed during confirmation"
+        win.host_dialog.confirm.emit("clicked")
+        check(not routed and not win.host_grants and not win.host_banner.get_visible(), "a stale prompt cannot connect to a different port")
+        host["port"] = grant[1]
+        win.load_models()
+        yield lambda: any(m["name"] == name and m.get("port") == grant[1] for m in win.models), "the configured endpoint is back"
+        win.picks[name].emit("clicked")
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: win.host_banner.get_visible(), "the selected host is visible"
+        check("Home" in win.host_name.get_text() and not win.worker.get_visible() and not routed,
+              "a chat-only host has no work picker and selection alone sends nothing")
+        win.send()
+        yield lambda: not win.busy() and kinds() == ["user", "text", "again"], "the connected chat receives a reply"
+        first = win.current
+        check(routed == [("create", grant), ("send", grant)], f"new chat and send use the approved host and port: {routed}")
+        check(win.host_grants == {first: grant} and calls("send")[-1][3],
+              f"the attachment was sent and the grant belongs only to this chat: {first}, {win.host_grants}")
+        win.imaging.set_active(True)
+        check(win.host_banner.get_visible(), "image mode still shows where picture checks go")
+        win.buffer.set_text("a tall tree")
+        win.send()
+        yield lambda: not win.busy() and kinds()[-1:] == ["check"], "the picture is checked"
+        check(routed[-1] == ("image_turn", grant), "picture checks carry the same approval")
+        win.imaging.set_active(False)
+        win.host_grants.clear()
+        win.buffer.set_text("continue")
+        win.send()
+        yield lambda: win.host_dialog, "resuming a host chat requires a fresh connection"
+        check(routed[-1][0] == "image_turn", "no text leaves before reconnecting")
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: not win.busy() and calls("send")[-1][2] == "continue", "reconnecting sends the pending draft"
+        check(routed[-1] == ("send", grant), "the resumed conversation uses the approved host")
+        win.host_local.emit("clicked")
+        yield lambda: not win.switching and not win.host_banner.get_visible(), "the conversation can return to this device"
+        check(routed[-1] == ("switch_model", None) and first not in win.host_grants, "returning revokes the host grant")
+        win.picks[name].emit("clicked")
+        yield lambda: win.host_dialog, "switching an existing chat asks before sharing its history"
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: not win.switching and win.host_banner.get_visible(), "the host is selected for this conversation"
+        check(routed[-1] == ("switch_model", grant), "the model switch names the approved host and port")
+        win.new()
+        check(not win.host_banner.get_visible() and win.worker.get_visible(), "new conversations start local")
+        win.buffer.set_text("another opinion")
+        win.send()
+        yield lambda: not win.busy() and kinds() == ["user", "text", "again"], "the local conversation finishes"
+        check(routed[-2:] == [("create", None), ("send", None)], "the other chat's grant cannot travel")
+        before = win.current
+        drawn("again").buttons[name].emit("clicked")
+        yield lambda: win.host_dialog, "Ask again needs a separate connection"
+        check(win.current == before and routed[-1] == ("send", None) and win.host_dialog.confirm.get_label() == "Connect and send",
+              "Ask again discloses that approval will send, with the original still open")
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: win.current not in (None, before, first) and not win.busy(), "Ask again opens a new host chat"
+        check(routed[-2:] == [("create", grant), ("send", grant)] and calls("send")[-1][2] == "another opinion",
+              "only the approved request is retried on the host")
+        win.picks[tools["name"]].emit("clicked")
+        yield lambda: win.host_dialog, "enabling tools on the same host requires approval"
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: not win.switching and win.worker.get_visible(), "the connected model allows tools"
+        win.host_grants.clear()
+        win.modes["all"].emit("clicked")
+        request = ask("wi_desk_act", action="go", workspace="3")
+        yield lambda: win.pending is card_of(request) and win.host_connect.get_visible(), "Allow everything waits for reconnection"
+        win.pending.allow.emit("clicked")
+        check(win.pending.state == "waiting" and routed[-1][0] == "switch_model", "a click cannot bypass reconnection either")
+        win.host_connect.emit("clicked")
+        win.host_dialog.confirm.emit("clicked")
+        yield lambda: ("reply", request, True) in calls("reply") and not win.busy(), "the selected tool policy resumes after connection"
+        check(routed[-1] == ("reply_permission", (tools["name"], tools["port"])), "approvals also carry the model and port")
+        for method in methods:
+            delattr(client, method)
 
     began, steps, waiting = [], script(), {"for": None, "what": "", "since": 0}
 

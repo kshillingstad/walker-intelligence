@@ -70,6 +70,20 @@ class TmuxBackend(unittest.TestCase):
             with self.assertRaisesRegex(WiError, "reach tmux"):
                 tmux.panes({})
 
+    def test_capture_filters_secrets_before_byte_limit_can_separate_a_label(self):
+        data = b"PresharedKey = sample_only\nfinished"
+        with patch.object(tmux, "resolve", return_value={"pane": "%0"}), patch.object(tmux, "_call", return_value=data), \
+                patch.object(tmux, "MAX_BYTES", len(b"sample_only\nfinished")):
+            tail = tmux.read("%0", {})
+        self.assertNotIn("sample_only", tail)
+        self.assertIn("finished", tail)
+
+    def test_split_labels_and_terminal_controls(self):
+        data = "P\x1b[31mIN:\n4182\nPresharedKey =\nwireguard_fixture\nPASSWORD:\n5439\nEnter PIN for key: 6349\njob ok"
+        text = tmux.redact(data)
+        self.assertNotRegex(text, "4182|wireguard_fixture|5439|6349")
+        self.assertIn("job ok", text)
+
     def test_launch_refuses_changed_directory_or_wrong_session_in_child(self):
         for session, cwd in (("$2:other", os.getcwd()), ("$1:original", "/no-longer-here")):
             source = {"session_ref": "$1:original", "cwd": cwd}

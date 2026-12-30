@@ -5,7 +5,7 @@ import os
 import stat
 import time
 
-from wi import asks, config, mcp, tmux, tmux_index
+from wi import asks, config, indexing, mcp, tmux, tmux_index
 from wi.result import UNAVAILABLE, WiError
 
 TOOLS = {tool.name: tool for tool in (
@@ -31,6 +31,7 @@ def target(args, env=None):
 
 
 def describe(row):
+    row = tmux.public_pane(row)
     state = f"exited {row['exit']}" if row["dead"] else row["program"]
     return (f'{row["name"]} window {row["index"]} pane {row["pane"]} · {state} · '
             f'{"attached" if row["attached"] else "detached"} · {row["cwd"]} · ref {row["ref"]}')
@@ -66,11 +67,14 @@ class Server(mcp.Server):
         super().__init__(list(TOOLS), env)
 
     def listing(self):
-        if not config.load(self.environ())["tmux_enabled"]:
+        cfg = config.load(self.environ())
+        if not cfg["tmux_enabled"]:
             return []
+        # The engine caches tool listings. Check the live preference on each call
+        # so a user can resume searching without reconnecting the engine.
         return [{"name": t.name, "description": t.description,
                  "inputSchema": {"type": "object", "properties": t.fields, "required": list(t.required)}}
-                for t in TOOLS.values()]
+                for t in TOOLS.values() if t.name != "search" or cfg.get("tmux_index_enabled", True)]
 
     def call(self, name, arguments):
         try:
@@ -80,9 +84,13 @@ class Server(mcp.Server):
                 raise WiError("not_configured", "Tmux access is off.", exit=UNAVAILABLE)
             if not self.session:
                 raise mcp.bad("Open a local chat to use tmux.")
+            if name == "search" and not cfg.get("tmux_index_enabled", True):
+                raise WiError("tmux_index_disabled", "Tmux indexing is off.", exit=UNAVAILABLE)
+            if name == "search" and not indexing.enabled("terminal", self.environ()):
+                raise WiError("tmux_index_paused", "Terminal indexing is paused.", exit=UNAVAILABLE)
             text = self.run_tool(name, mcp.check(TOOLS[name], arguments), cfg)
         except WiError as error:
-            return {"content": [mcp.text_block(mcp.error_text(error))], "isError": True}
+            return {"content": [mcp.text_block(tmux.redact(mcp.error_text(error)))], "isError": True}
         except Exception as error:
             # Keep this server alive and keep terminal contents out of error logs.
             return {"content": [mcp.text_block(f"Tmux unavailable ({type(error).__name__}).")], "isError": True}

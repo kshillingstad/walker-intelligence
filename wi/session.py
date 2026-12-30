@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import time
 
 TTL = 600
 LIMIT = 256 * 1024
+SNAPSHOT = re.compile(r"[0-9a-f]{20}\.json")
 
 
 class Session:
@@ -61,8 +63,15 @@ class Session:
             self.dir.mkdir(mode=0o700, exist_ok=True)
             if self.dir.is_symlink() or self.dir.stat().st_uid != os.getuid():
                 return False
-            for old in self.dir.glob("*.json"):       # other panes' expired results
-                if self.now() - old.lstat().st_mtime > TTL:
+            # The engine, asks, voice and tmux also keep JSON in this directory.
+            for old in self.dir.glob("*.json"):
+                if not SNAPSHOT.fullmatch(old.name):
+                    continue
+                try:
+                    info = old.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and self.now() - info.st_mtime > TTL:
                     old.unlink(missing_ok=True)
             tmp = self.file.with_suffix(f".{os.getpid()}.tmp")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

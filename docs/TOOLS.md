@@ -40,17 +40,18 @@ per tool. A conversation uses the `assistant` agent, an
 
 | Tool | Changes something | Conversation | Errand |
 |---|---|---|---|
-| `memory_search` | no | allowed | denied |
+| `memory_search` | no | asks every time | denied |
 | `query` | no | allowed | denied |
 | `projects` | no | allowed | allowed |
 | `calc` | no | allowed | allowed |
 | `desk_list` | no | allowed | allowed |
-| `desk_act` | yes | asks | allowed |
+| `desk_act` | yes | asks | denied |
+| `desk_arrange` | yes | denied | allowed |
 | `image` | yes | asks | denied |
 | `work` | yes | asks | denied |
-| [Browser](BROWSER.md) reads and navigation | navigation | allowed when enabled | denied |
+| [Browser](BROWSER.md) reads and navigation | navigation | asks when enabled | denied |
 | Browser typing and button presses | yes | asks each time | denied |
-| [tmux](TMUX.md) list, search and read | no | allowed when enabled | denied |
+| [tmux](TMUX.md) list, search and read | no | asks unless automatic reads are enabled | denied |
 | `tmux_build` | yes | asks to connect this chat to the session | denied |
 
 "Asks" means the engine waits for the app to answer. Its
@@ -58,7 +59,9 @@ per tool. A conversation uses the `assistant` agent, an
 above the input. Smart can approve pictures in any chat and selected desktop
 actions in the visible chat. **Auto** can also approve those desktop actions
 in background chats and run local sandbox tasks in any chat. Hiding the
-window keeps the app running. After quitting, requests wait.
+window keeps the app running. After quitting, requests wait. Allowing local
+actions never grants blanket web access. The [browser settings](BROWSER.md)
+apply separately to each chat.
 
 While Intelligence is [paused](DESKTOP.md#switching-it-off), every tool
 refuses except `projects`, `calc` and `desk_list`.
@@ -73,6 +76,12 @@ a memory itself: the tool runs the program you configured as
 argument after `--`, and expects a JSON list of `{kind, title, text, score}`
 on its standard output within four seconds. Hits scoring below
 `launcher_memory_min` (default 0.4) are dropped.
+
+The assistant asks before each search. WI skips queries that appear to
+contain credentials and masks likely secrets in returned titles, kinds
+and text before caching or showing them to a model. The original user
+message remains in chat history. Filtering older results leaves the
+source records intact.
 
 - Arguments: `query` (required, up to 500 characters), `limit` (1 to 5,
   default 3).
@@ -126,7 +135,15 @@ Changes the desktop. See [DESKTOP.md](DESKTOP.md#where-windows-go).
     control characters)
 - An open ignores any placement arguments. By default, `wi` moves a single
   new browser window to the assistant's workspace. It leaves reused windows
-  and ambiguous results in place. A launcher errand can open pages in front.
+  and ambiguous results in place. In a launcher chat an approved page may
+  open in front.
+
+### desk_arrange
+
+The private engine offers this tool to unattended errands. It accepts only
+the `focus`, `move` and `go` actions above. Its argument check rejects
+`open` and any `url` field before dispatch. Standalone `wi mcp` hosts use
+`desk_act`.
 
 ### image
 
@@ -206,8 +223,9 @@ change `terminal.enabledQueries` in Home Manager. See
 
 ## tmux tools
 
-With `terminal.tmux.enable`, the chat can call `tmux_list`, `tmux_read`
-and `tmux_search` without confirmation. `tmux_build` needs a connection
+With `terminal.tmux.enable`, the chat asks to use `tmux_list`, `tmux_read`
+and `tmux_search` unless `terminal.tmux.allowReads` is enabled.
+`tmux_build` needs a connection
 to the target session and starts a command outside the sandbox. Only the
 window can grant that connection. Errands have no tmux tools.
 See [tmux sessions](TMUX.md) for access and retention.
@@ -220,8 +238,8 @@ limits in [BROWSER.md](BROWSER.md).
 
 | Tool | Class | Conversation | Errand |
 |---|---|---|---|
-| `browser_tabs`, `browser_read`, `browser_picture` | read | allowed | denied |
-| `browser_open`, `browser_follow` | navigate | allowed | denied |
+| `browser_tabs`, `browser_read`, `browser_picture` | read | asks | denied |
+| `browser_open`, `browser_follow` | navigate | asks | denied |
 | `browser_type`, `browser_press_button` | act | asks, in every approval mode | denied |
 
 ## Using the tools from another MCP host

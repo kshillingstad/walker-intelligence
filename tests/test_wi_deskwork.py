@@ -236,12 +236,12 @@ class Foreground(Base):
         self.assertEqual(seen, [bool(found)])
         return list(found)
 
-    def test_the_launcher_marks_only_an_errand_that_asks_to_see_something(self):
-        self.assertEqual(self.front("bring up my video feed"), ["ses_made1"])
-        self.assertEqual(self.front("open the video feed in the background"), [])
-        self.assertEqual(self.front("tile my windows"), [])                                 # an errand, but nothing to look at
-        self.assertEqual(self.front("show me how much memory is free", "chat"), [])        # a conversation: read in the assistant
-        self.assertEqual(self.front("bring up my video feed", desk_foreground_errands=False), [])
+    def test_the_launcher_marks_only_a_chat_that_asks_to_see_something(self):
+        self.assertEqual(self.front("bring up my video feed", "chat"), ["ses_made1"])
+        self.assertEqual(self.front("open the video feed in the background", "chat"), [])
+        self.assertEqual(self.front("tile my windows"), [])
+        self.assertEqual(self.front("bring up my video feed"), [])           # misclassified errands have no web access
+        self.assertEqual(self.front("bring up my video feed", "chat", desk_foreground_errands=False), [])
         self.assertTrue(config.load({"WI_CONFIG": "/nonexistent"})["desk_foreground_errands"])
 
 

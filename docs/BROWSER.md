@@ -62,9 +62,22 @@ navigates. The seven definitions cost 443 tokens of every request and the instru
 
 The rules are in code (`wi/browser.py`, `wi/engine.py`), not in the model's instructions:
 
-- **Permissions.** Reading and navigation run without asking. Typing and pressing
-  need approval every time, including in [Auto](ASSISTANT.md#approvals).
-  The engine denies browser tools without an explicit rule.
+- **Every browser tool requires a decision.** Approve one request or
+  trust a specific HTTPS origin for direct opens in this chat. The origin
+  includes the port. Subdomains and other sites are separate. Trust applies
+  only to public HTTPS addresses that pass the address checks, without
+  credentials, queries or fragments. A page open can return its text.
+- **Auto needs a separate opt-in in each chat.** Choose **Allow web in Auto for
+  this chat** to permit screened addresses across sites and reading the
+  current page. Tab lists, explicit tab numbers, screenshots, follow-link
+  requests, typing and presses still ask. The checks screen addresses and
+  mark page text as untrusted. They cannot certify the contents as safe.
+- **Revoke web access** clears a chat's grants. Selecting **Ask every time**,
+  losing the engine connection or quitting also clears grants. A request
+  already sent can finish. Grants can apply while the chat is hidden.
+- **Only web tabs** with HTTP or HTTPS addresses are eligible. A local
+  picture opened through the viewer stays outside browser automation.
+  Each chat has its own most recently used tab.
 - **An unattended errand has no browser tool at all.** Nobody approves anything for it, and a page it opened could
   tell it to read one of your logged-in tabs and open an address that carries the text away. Its instructions keep
   the "you cannot read web pages" rule.
@@ -89,8 +102,11 @@ The rules are in code (`wi/browser.py`, `wi/engine.py`), not in the model's inst
 - **A new site is named.** When opening or following reaches a host no tab had open and the assistant had not been to
   in this run, the result begins `New site: host.` A redirect that ends on another site, or on an address with one
   of the words above, is named in the same place. Both are said after the request has gone out.
-- **Your tabs are read, never driven.** Typing and pressing work only in tabs the assistant opened. It closes only
-  its own tabs: it keeps four, and at exit leaves the last one used.
+- **Your tabs are read, never driven.** Typing and pressing work only in tabs
+  the requesting chat opened. A chat cannot select another chat's tracked
+  tabs. The controller manages at most four. Tracking lasts for this
+  browser tool process. After a restart, leftover web tabs are ordinary
+  user tabs and reading one requires permission.
 - **Secrets.** A password field (or one named like a password, card or account number, IBAN or one-time code, or
   whose value reads as a card number) is listed without its value and cannot be typed into. No tool runs script, reads cookies or storage, or sees network traffic.
 - **Page text is data.** It is stripped of control and bidirectional characters, capped, and returned between marker
@@ -105,11 +121,10 @@ The rules are in code (`wi/browser.py`, `wi/engine.py`), not in the model's inst
 - **A GET that changes something** behind a link or address with none of the words above: a one-click "stop these
   emails" link at `/u?t=…`, a "watch" or "add" link under another name, a vote, a tracking link. The word list is a
   heuristic.
-- **Data leaving in an address.** The assistant may read any open tab, and may open any public address unasked. A
-  hostile page can tell the model to open `https://elsewhere.example/?q=<what it just read>`. The fence and the
-  instructions make this less likely, and the result names a new site, but only after the request; nothing in code
-  prevents it. The strict remedy is to make `browser_open` ask (one rule in `engine.browser_rules`), at the price of an
-  approval for every page.
+- **Data leaving in an address.** An address can carry private information
+  in its path or host name. A malicious page can try to convince the model
+  to send what it read elsewhere. Check the entire destination before
+  approval. Avoid automatic web access for sensitive tasks.
 - **Redirects.** An address is checked before it is loaded. A harmless-looking link that the site redirects to
   `/confirm/order` is loaded all the same; the result says where it ended, which cannot undo the request.
 - **Downloads the server starts.** `follow` refuses a link with a `download` attribute, but an address that answers

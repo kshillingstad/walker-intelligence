@@ -81,11 +81,29 @@
       (builtins.readFile ../desktop/walker/menu.lua);
   };
   launcher = cfg.ask.launcher;
+  hostLabel =
+    lib.types.addCheck lib.types.str (s:
+      builtins.stringLength s <= 80 && builtins.match "[^[:cntrl:]]+" s != null && s == lib.trim s);
+  hostModel = tag:
+    builtins.stringLength tag
+    <= 128
+    && builtins.match "([A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?" tag != null
+    && builtins.match "(.*[-:]cloud.*|.*:local)" (lib.toLower tag) == null;
+  validHostModels = host: let
+    tags = builtins.attrNames host.models;
+  in
+    tags
+    != []
+    && lib.all hostModel tags
+    && (host.backend != "ollama" || lib.allUnique (map (tag: lib.removeSuffix ":latest" (lib.toLower tag)) tags))
+    && lib.all (tag: builtins.hasAttr tag host.models) host.toolModels;
+  hostPorts = map (host: host.port) (builtins.attrValues term.assistant.hosts);
   # `image.fast` and `image.quality` are the two presets of older configurations; `image.presets` names any number.
   imagePresets = lib.filterAttrs (_: argv: argv != []) ({inherit (term.image) fast quality;} // term.image.presets);
   # Per preset, only what was set: wi fills in the rest (a reference is the picture to change, at strength 0.75).
   imageOptions = lib.mapAttrs (_: o:
     lib.optionalAttrs (o.reference != true) {inherit (o) reference;}
+    // lib.optionalAttrs (o.label != "") {inherit (o) label;}
     // lib.optionalAttrs (o.referenceArgs != []) {reference_args = o.referenceArgs;}
     // lib.optionalAttrs (o.strength != null) {inherit (o) strength;}
     // lib.optionalAttrs (o.promptWords != null) {prompt_words = o.promptWords;})
@@ -129,6 +147,15 @@
     // lib.optionalAttrs (!term.desk.foregroundErrands) {desk_foreground_errands = false;}
     // lib.optionalAttrs (term.assistant.models != []) {engine_models = term.assistant.models;}
     // lib.optionalAttrs (term.assistant.modelLabels != {}) {engine_model_labels = term.assistant.modelLabels;}
+    // lib.optionalAttrs (term.assistant.hosts != {}) {
+      engine_hosts = lib.mapAttrs (_: host:
+        {
+          inherit (host) label port models;
+          tool_models = host.toolModels;
+        }
+        // lib.optionalAttrs (host.backend != "ollama") {inherit (host) backend;})
+      term.assistant.hosts;
+    }
     // lib.optionalAttrs (term.assistant.home != null) {engine_home = term.assistant.home;}
     // lib.optionalAttrs (term.assistant.instructionsFile != null) {instructions_file = term.assistant.instructionsFile;}
     // lib.optionalAttrs (term.assistant.keepDays != null) {engine_keep_days = term.assistant.keepDays;}
@@ -143,7 +170,12 @@
     // lib.optionalAttrs (term.work.outputDir != null) {work_output_dir = term.work.outputDir;}
     // lib.optionalAttrs (term.work.timeout != null) {work_timeout = term.work.timeout;}
     // lib.optionalAttrs (term.work.roots != []) {work_roots = term.work.roots;}
-    // lib.optionalAttrs term.tmux.enable {tmux_enabled = true;}
+    // lib.optionalAttrs (term.indexSources != []) {index_sources = term.indexSources;}
+    // lib.optionalAttrs term.tmux.enable {
+      tmux_enabled = true;
+      tmux_index_enabled = term.tmux.index;
+      tmux_allow_reads = term.tmux.allowReads;
+    }
     // lib.optionalAttrs term.browser.enable {browser_enabled = true;}
     // lib.optionalAttrs (term.browser.endpointFile != null) {browser_endpoint_file = term.browser.endpointFile;}
     // lib.optionalAttrs (term.browser.endpoint != null) {browser_endpoint = term.browser.endpoint;}
@@ -310,17 +342,16 @@ in {
       webSearch = lib.mkOption {
         type = lib.types.strMatching "https://[^[:space:]]*%s[^[:space:]]*";
         default = "https://www.google.com/search?q=%s";
-        description = "Web search address, with %s for the question. Used by the Search the web row and while paused.";
+        description = "Web search address, with %s for the question. Used only when the user selects Search the web.";
       };
       route = lib.mkOption {
         type = lib.types.nullOr (lib.types.enum ["chat" "auto" "menu"]);
         default = null;
         description = ''
-          Where an ask goes. `chat` (the default) sends it to the assistant: a local model labels it an errand, done
-          unattended, or a conversation, shown in the assistant window (`assistant.enable`); nothing is read in the
-          launcher and the answer menu is not installed. `auto` answers quick questions in the answer menu and lets
-          the local model choose between the read-only agent and an OpenCode session for the rest; `menu` always
-          shows the answer menu.
+          With `chat` (the default), the assistant handles local window arrangements as unattended errands.
+          Other questions open a conversation in the assistant window (`assistant.enable`). Both `auto` and
+          `menu` use the legacy answer menu. For requests without a quick answer, `auto` recommends the shell
+          agent or a separate OpenCode session. You choose whether to send the question.
         '';
       };
     };
@@ -399,6 +430,12 @@ in {
         presetOptions = lib.mkOption {
           type = lib.types.addCheck (lib.types.attrsOf (lib.types.submodule {
             options = {
+              label = lib.mkOption {
+                type = lib.types.singleLineStr;
+                default = "";
+                example = "FLUX.1 Schnell · Fast";
+                description = "Image model menu label, up to 40 characters. Leave empty to use the detected model or preset name.";
+              };
               reference = lib.mkOption {
                 type = lib.types.either lib.types.bool (lib.types.enum ["edit"]);
                 default = true;
@@ -438,7 +475,7 @@ in {
               quality.strength = 0.8;
             }
           '';
-          description = "Options of a preset in `presets`, by its name: what it does with a reference picture, and how much of a description it reads.";
+          description = "The menu label, reference picture settings and prompt length of each preset in `presets`.";
         };
         check = lib.mkOption {
           type = lib.types.nullOr lib.types.bool;
@@ -527,8 +564,8 @@ in {
           type = lib.types.bool;
           default = true;
           description = ''
-            Let an errand you start from the launcher by asking to see something ("bring up", "open", "show me") open
-            its pages in front of you. Off: those go to the assistant's workspace like everything else.
+            Show approved pages in front when a launcher chat starts with a display request ("bring up", "open",
+            "show me"). Turn this off to keep them on the assistant's workspace. This never grants web access.
           '';
         };
         monitors = lib.mkOption {
@@ -674,15 +711,58 @@ in {
           example = {"qwen3.5:9b" = "Qwen 3.5";};
           description = "What the assistant window calls each model, by its name in `models`. A model without a label shows its name.";
         };
+        hosts = lib.mkOption {
+          type = lib.types.attrsOf (lib.types.submodule ({name, ...}: {
+            options = {
+              label = lib.mkOption {
+                type = hostLabel;
+                default = name;
+                description = "Machine name shown alongside its models.";
+              };
+              backend = lib.mkOption {
+                type = lib.types.enum ["ollama" "llama.cpp"];
+                default = "ollama";
+                description = "The model server reached through the forwarded port.";
+              };
+              port = lib.mkOption {
+                type = lib.types.ints.between 1024 65535;
+                description = "Dedicated port on 127.0.0.1 forwarded to this model server.";
+              };
+              models = lib.mkOption {
+                type = lib.types.attrsOf hostLabel;
+                description = "Installed Ollama tags or exact llama.cpp model aliases mapped to their menu labels. Cloud tags are excluded.";
+              };
+              toolModels = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [];
+                description = "Which of this host's configured models support tool calls.";
+              };
+            };
+          }));
+          default = {};
+          example = {
+            home = {
+              label = "Home server";
+              port = 11436;
+              models."gemma3:12b" = "Gemma 3 · 12B";
+            };
+          };
+          description = ''
+            Optional private hosts for the chat model picker. Set up a separate authenticated
+            loopback forward for each service, such as an SSH tunnel. Multiple services can run
+            on the same machine. Disable cloud inference on each server.
+            New conversations default to the local model.
+          '';
+        };
         approval = lib.mkOption {
           type = lib.types.nullOr (lib.types.enum ["smart" "ask" "auto"]);
           default = null;
           description = ''
             What the assistant window does with a request to act until its own menu says otherwise. `smart` (the
-            default) answers the safe kinds itself (making an image, focusing or moving a window, switching workspace,
-            opening a plain public http or https page with no query) and shows a card for the rest. `ask` shows a card for every one.
+            default) can make images and arrange existing windows or switch workspaces in the visible chat.
+            `ask` shows an approval card for each request.
             `auto` adds local sandbox work and allows those actions in background conversations while the app is running.
-            Remote work and typing or pressing buttons in a browser always need approval.
+            Web access requires a separate decision for each chat. Remote work, typing and pressing browser buttons always need approval.
             "Allow everything" is only ever chosen in the window, for one conversation.
           '';
         };
@@ -774,13 +854,26 @@ in {
           '';
         };
       };
+      indexSources = lib.mkOption {
+        type = lib.types.listOf (lib.types.enum ["clipboard" "terminal"]);
+        default = [];
+        description = ''
+          External desktop collectors that honor WI's live indexing opt-outs.
+          Only declare sources enabled on this host. WI adds its own tmux watcher automatically.
+        '';
+      };
       tmux = {
         enable = lib.mkEnableOption ''
-          local tmux access and automatic indexing of recent pane output. The assistant can read
-          panes while Intelligence is on. Connecting a chat to a session lets it run commands
+          local tmux access. Connecting a chat to a session lets it run commands
           in new tmux windows as your user until you disconnect. The index lives in the runtime
           directory and is cleared on pause or service stop
         '';
+        allowReads = lib.mkEnableOption "automatic pane listing, reading and search for interactive chats with tool access";
+        index = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Index recent tmux output for search. Disable to retain on-demand pane reads without background capture.";
+        };
         indexService = lib.mkOption {
           type = lib.types.nullOr (lib.types.strMatching "[a-zA-Z0-9_@.:-]+[.]service");
           default = null;
@@ -794,10 +887,10 @@ in {
       # `wi browser-mcp`: the assistant's browser tools, in your own running browser. See docs/BROWSER.md.
       browser = {
         enable = lib.mkEnableOption ''
-          the assistant's browser tools: it lists and reads the tabs of your running browser and opens and follows
-          links unasked, and asks before it types or presses anything (an unattended errand gets none of this). Needs remote
-          debugging allowed in the browser (brave://inspect/#remote-debugging); the browser asks you to allow each new
-          connection. Run `wi engine stop` after changing this
+          the assistant's browser tools. Each chat needs permission for web access, including listing tabs.
+          Typing and pressing buttons ask every time. Unattended errands have no browser tools.
+          Enable remote debugging (brave://inspect/#remote-debugging) and approve the connection in the browser.
+          Run `wi engine stop` after changing this
         '';
         endpointFile = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
@@ -867,12 +960,26 @@ in {
       xdg.configFile."wi/theme.json".text = builtins.toJSON cfg.palette;
     })
     (lib.mkIf term.enable {
+      assertions = [
+        {
+          assertion = builtins.length hostPorts <= 8 && lib.allUnique hostPorts && !(builtins.elem term.ollama.port hostPorts);
+          message = "WI supports up to eight hosts with distinct forwarded ports, separate from the local Ollama port.";
+        }
+        {
+          assertion = lib.all (id: id != "local" && builtins.match "[a-z][a-z0-9-]{0,23}" id != null) (builtins.attrNames term.assistant.hosts);
+          message = "WI host IDs must start with a lowercase letter, use lowercase letters, digits and dashes (up to 24 characters), and cannot be local.";
+        }
+        {
+          assertion = lib.all validHostModels (builtins.attrValues term.assistant.hosts);
+          message = "Each WI host requires distinct installed model names. Only those names can be in toolModels.";
+        }
+      ];
       home.packages = [term.package];
       xdg.configFile."wi/config.json".text = builtins.toJSON wiConfig;
     })
     (lib.mkIf (term.enable && term.tmux.enable) {
       home.packages = lib.optional (!(config.programs.tmux.enable or false)) tmuxPackage;
-      systemd.user.services.wi-tmux-index = let
+      systemd.user.services.wi-tmux-index = lib.mkIf term.tmux.index (let
         owner = term.tmux.indexService;
         wi = lib.getExe term.package;
       in {
@@ -895,7 +1002,7 @@ in {
           if owner == null
           then ["default.target"]
           else [owner];
-      };
+      });
     })
     # Only the older routes read an answer in the launcher.
     (lib.mkIf (term.enable && launcher.enable && builtins.elem launcher.route ["auto" "menu"]) {

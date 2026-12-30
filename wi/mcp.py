@@ -10,9 +10,8 @@ import json
 import os
 import re
 import sys
-import traceback
 
-from wi import __version__, config, render
+from wi import __version__, config, logs, render
 from wi.result import UNAVAILABLE, USAGE, WiError
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")      # newest first; an unknown request gets the newest
@@ -62,6 +61,11 @@ TOOLS = {t.name: t for t in (
          {"task": STR, "files": {"type": "array", "items": STR}, "directory": STR, "model": STR}, ("task",), read_only=False),
 )}
 READ_ONLY = [t.name for t in TOOLS.values() if t.read_only]
+# Only the private engine has an unattended agent. Its desktop tool has no
+# URL field and cannot select the web-capable branch of desk_act.
+DESK_ARRANGE = Tool("desk_arrange", "Focus or move a window (selector: ID, app:TEXT or title:TEXT), or go to a workspace or monitor.",
+                    {"action": {"type": "string", "enum": ["focus", "move", "go"]}, "selector": STR,
+                     "workspace": STR, "monitor": STR, "follow": BOOL}, ("action",), read_only=False)
 
 
 def bad(message, hint=""):
@@ -137,6 +141,16 @@ def text_block(text):
     return {"type": "text", "text": cut(text)}
 
 
+def private_text(text):
+    """Mask passive desktop output before clipping it or adding a protocol marker."""
+    text = render.clean(text, keep_tabs=True)
+    if len(text) > logs.PRE_CUT:
+        # Never expose a partial code if a long redacted prefix shrinks to
+        # fit the result. Drop the incomplete line before matching.
+        text = text[:logs.PRE_CUT].rpartition("\n")[0] + "\n… (cut off)"
+    return logs.redact(text)[0]
+
+
 def fenced(name, text):
     """A text result between two marker lines that name it as data. Memory hits, window and page titles and command
     output are written by other people; the marker carries a fresh tag so that such text cannot fake the closing line."""
@@ -157,13 +171,17 @@ def own_picture(path, cfg):
 
 
 def error_text(error):
-    return error.message + ("\n" + error.hint if error.hint else "")
+    return private_text(error.message + ("\n" + error.hint if error.hint else ""))
 
 
 class Server:
     def __init__(self, names=None, env=None, desk_factory=None, ctx_factory=None):
         self.names = list(TOOLS) if names is None else list(names)
         self.env = env                      # None means the live environment, read at each call
+        self.tools = TOOLS
+        if "desk_act" in self.names and self.environ().get("WI_CHAT_MCP") == "1":
+            self.names.append(DESK_ARRANGE.name)
+            self.tools = {**TOOLS, DESK_ARRANGE.name: DESK_ARRANGE}
         self.desk_factory, self.ctx_factory = desk_factory, ctx_factory
         self.session = ""                   # the conversation behind the call being handled, as opencode names it
 
@@ -173,7 +191,7 @@ class Server:
     # ---- tools -----------------------------------------------------------------------------------------------------
 
     def describe(self, name, cfg):
-        tool = TOOLS[name]
+        tool = self.tools[name]
         text = tool.description
         if name == "query":                 # the enabled operations are the tool's real vocabulary
             from wi import registry
@@ -201,7 +219,7 @@ class Server:
 
     def call(self, name, arguments):
         """One tool call as an MCP result. Every failure is an isError result, so that the model can read and correct it."""
-        tool = TOOLS[name]
+        tool = self.tools[name]
         try:
             args = check(tool, arguments)
             cfg = config.load(self.environ())
@@ -211,8 +229,12 @@ class Server:
         except WiError as e:
             return {"content": [text_block(error_text(e))], "isError": True}
         except Exception as e:              # a bug in a handler must not end the session's server
-            traceback.print_exc(file=sys.stderr)
+            # The host may persist stderr. Exception messages and tracebacks
+            # can contain captured data, command arguments or entire queries.
+            print(f"wi mcp: tool failed ({type(e).__name__})", file=sys.stderr)
             return {"content": [text_block(f"wi failed unexpectedly ({type(e).__name__}).")], "isError": True}
+        if isinstance(content, str) and name in ("query", "projects", "desk_list", "desk_act", "desk_arrange"):
+            content = private_text(content)
         return {"content": [{"type": "text", "text": fenced(name, content)}] if isinstance(content, str) else content, "isError": False}
 
     def tool_memory_search(self, args, cfg):
@@ -331,15 +353,23 @@ class Server:
         from wi import deskwork
         return deskwork.open_page(d, args["url"], self.session)["message"]
 
+    def tool_desk_arrange(self, args, cfg):
+        if args["action"] not in ("focus", "move", "go"):
+            raise bad("A web page needs approval in a chat.")
+        return self.tool_desk_act(args, cfg)
+
     def tool_image(self, args, cfg):
         """The saved path, preceded by the picture itself when it is small enough to carry inline."""
         from wi import image
-        if "preset" in args and (names := image.presets(cfg)) and args["preset"] not in names:
+        names = image.presets(cfg)
+        preset = image.resolve_preset(args.get("preset"), names, image.edit_presets(cfg),
+                                      reference="reference" in args, strength=args.get("strength"))
+        if preset is not None and names and preset not in names:
             raise bad(f"“preset” must be one of: {', '.join(names)}.")
         if "strength" in args and "reference" not in args:
             raise bad("“strength” needs “reference”.")
         ref = own_picture(args["reference"], cfg) if "reference" in args else None
-        r = image.generate(args["prompt"].strip(), args.get("preset"), args.get("size"), env=self.env, ref=ref, strength=args.get("strength"))
+        r = image.generate(args["prompt"].strip(), preset, args.get("size"), env=self.env, ref=ref, strength=args.get("strength"))
         content = []
         try:
             if os.path.getsize(r["path"]) <= IMAGE_LIMIT:
@@ -425,8 +455,8 @@ class Server:
     def safe(self, message):
         try:
             return self.handle(message)
-        except Exception:                   # nothing a client sends may end the loop
-            traceback.print_exc(file=sys.stderr)
+        except Exception as e:              # nothing a client sends may end the loop
+            print(f"wi mcp: request failed ({type(e).__name__})", file=sys.stderr)
             ident = message.get("id") if isinstance(message, dict) else None
             return failure(ident if valid_id(ident) else None, -32603, "Internal error")
 
@@ -467,13 +497,13 @@ def failure(ident, code, message):
 def serve_stdio(server):
     """Serve on the process's own pipes. Standard output is kept private to the protocol.
 
-    The real descriptor is duplicated for the protocol, then descriptor 1 is pointed at standard error, so a stray
-    print here or in a program a tool starts lands in the host's log, not in the middle of a message.
+    Discard stray prints and inherited child stdout. Either could contain captured text that
+    should stay out of the protocol stream and the host's persistent diagnostic log.
     """
     sys.stdout.flush()
     writer = os.fdopen(os.dup(1), "wb", buffering=0)
-    os.dup2(2, 1)
-    sys.stdout = sys.stderr
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
     return server.serve(sys.stdin.buffer, writer)
 
 

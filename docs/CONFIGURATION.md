@@ -40,7 +40,7 @@ in `assistant.json`, which takes precedence over the Nix or JSON default.
 | `terminal.assistant.approval` / `assistant_approval` | What runs without a prompt |
 |---|---|
 | `"ask"` | Tools the engine already allows, such as enabled read-only queries. Every approval request gets a card. |
-| `"smart"` (default) | Also pictures in any chat. In the visible chat, the assistant can focus or move windows, change workspaces and open [plain public web addresses](SECURITY.md#heuristics-and-what-they-miss). |
+| `"smart"` (default) | Also pictures in any chat. In the visible chat, the assistant can focus or move windows and change workspaces. |
 | `"auto"` | Smart actions and validated local sandbox work in all chats, including while the app is hidden. |
 
 **Auto can run code and read files.** Set `terminal.work.roots` to folders
@@ -59,7 +59,8 @@ programs.workstation-intelligence.terminal = {
 };
 ```
 
-**Review picture prompts** still applies in Smart and Auto. Remote work,
+**Review picture prompts** still applies in Smart and Auto. [Web access](BROWSER.md)
+requires your permission in each chat, including when Auto is on. Remote work,
 browser typing and pressing browser controls always require approval.
 **Allow everything in this conversation** is temporary and cannot be a
 configured default. Choosing **Ask every time** clears the conversation
@@ -157,7 +158,7 @@ option is null and the config key keeps its default.
 | `ask.launcher.changedCommand` | list of string | `[]` | `asks_changed` | Program started, with no arguments, whenever work starts or ends or the voice state changes, so a status bar can refresh. |
 | `ask.launcher.memoryCommand` | list of string | `[]` | `launcher_memory` | Your memory search program; the question follows `--`. It prints a JSON list of `{kind, title, text, score}`. Used by the `memory_search` tool. |
 | `ask.launcher.memoryMinimum` | float | `0.4` | `launcher_memory_min` | Similarity below which a memory hit is dropped. |
-| `ask.launcher.webSearch` | string | `"https://www.google.com/search?q=%s"` | `launcher_web` | Web search address with `%s` for the words (legacy answer menu, and while paused on those routes). |
+| `ask.launcher.webSearch` | string | `"https://www.google.com/search?q=%s"` | `launcher_web` | Web search address with `%s` for the words when you choose Search the web in the legacy answer menu. |
 | `ask.launcher.open` | list of string | `["walker" "-m" "menus:answer"]` | `launcher_open` | Legacy: program that opens the answer menu. |
 | `ask.launcher.terminal` | list of string | `["alacritty"]` | `launcher_terminal` | Legacy: terminal started with a suggested command on its prompt. |
 
@@ -185,12 +186,69 @@ option is null and the config key keeps its default.
 |---|---|---|---|---|
 | `terminal.assistant.models` | list of string | `[]` | `engine_models` | Installed Ollama models a conversation can use; the first is the default. |
 | `terminal.assistant.modelLabels` | attrs of string | `{}` | `engine_model_labels` | Display names for those models. |
+| `terminal.assistant.hosts` | attrs of submodules | `{}` | `engine_hosts` | Optional [private model hosts](#private-model-hosts) for individual chats. |
 | `terminal.assistant.approval` | one of "smart", "ask", "auto" | unset | `assistant_approval` | Starting [approval mode](#approvals), default `smart`. A saved menu selection takes precedence. |
 | `terminal.assistant.home` | string | unset | `engine_home` | Folder for the engine's configuration, conversations and cache. Defaults to `$XDG_DATA_HOME/wi/engine` or `~/.local/share/wi/engine`. |
 | `terminal.assistant.instructionsFile` | string | unset | `instructions_file` | Your own instructions, appended to the built-in ones (first 4,000 characters). |
 | `terminal.assistant.keepDays` | integer between 1 and 3650 | unset | `engine_keep_days` | Conversations untouched this many days are deleted when the engine starts. Default 30 days. |
 | `terminal.assistant.attachBytes` | integer between 1024 and 33554432 | unset | `chat_attach_bytes` | Largest picture that may be attached to a message. Default 4 MiB. |
 | `terminal.assistant.open` | list of string | `[]` | `chat_open` | Program that shows a conversation; `{id}` becomes its id. Set from `assistant.package` when empty. |
+
+### Private model hosts
+
+Keep an on-device Ollama model configured as the default. To offer another
+machine in the chat picker, set up a trusted loopback forward to its model
+service. Bind the client listener to `127.0.0.1`. For example, a private
+SSH forward can listen on port 11436 and reach port 11434 on the server.
+WI does not manage the tunnel or need an SSH key.
+
+```nix
+programs.workstation-intelligence.terminal.assistant.hosts.home = {
+  label = "Home server";
+  port = 11436;
+  models = {
+    "gemma3:12b-it-q4_K_M" = "Gemma 3 · 12B";
+    "qwen3.5:9b-q4_K_M" = "Qwen 3.5 · 9B";
+  };
+  toolModels = [ "qwen3.5:9b-q4_K_M" ];
+};
+```
+
+Use installed tags from the server. The `label` defaults to the host ID.
+Only models in `toolModels` (`tool_models` in JSON) get the usual chat
+tools. All others are chat-only. Use up to eight hosts, each with a
+distinct loopback port from 1024 to 65535 separate from local Ollama.
+Choose a host ID of up to 24 lowercase letters, digits and hyphens,
+starting with a letter. The ID `local` is reserved.
+
+The default backend is `"ollama"`. The picker checks `GET /api/tags` for availability. After you connect
+a conversation, OpenCode sends inference requests through `/v1` using
+Ollama's `:local` selector. The host must support that selector. Configure
+the context size and disable cloud features there. WI never pulls or creates
+models on that machine. See [what a host receives](SECURITY.md#what-can-leave-this-machine).
+
+For a GGUF served by a dedicated `llama-server`, give the process a stable
+alias, for example `--alias inkling-2-mini`. Use a separate forwarded port
+for this service, even on the same physical host. WI reads `GET /v1/models`
+and matches the exact alias and llama.cpp metadata. A server still loading
+weights, or one returning only a generic OpenAI model ID, is unavailable.
+
+```nix
+programs.workstation-intelligence.terminal.assistant.hosts.mini = {
+  backend = "llama.cpp";
+  label = "Home server";
+  port = 11437;
+  models."inkling-2-mini" = "Inkling 2 Mini";
+};
+```
+
+This example starts chat-only. Test the server's chat template and tool
+calls before adding the alias to `toolModels`. Vision requires a matching
+projector. Check the server's context size and memory use with your model.
+
+After changing providers, finish active tasks, run `wi engine stop`, then
+reopen the assistant. `wi engine models` lists the configured choices.
+Only the graphical assistant can grant private host access.
 
 ### Images: `terminal.image`
 
@@ -199,7 +257,8 @@ option is null and the config key keeps its default.
 | `terminal.image.backend` | one of "runner", "comfyui" | unset | `image_backend` | `runner` (a program per picture) or `comfyui` (a server). Unset: the runner when `runner` is set. |
 | `terminal.image.runner` | string | unset | `image_runner` | Absolute path of stable-diffusion.cpp's `sd-cli`. |
 | `terminal.image.presets` | attrs of list of string | `{}` | `image_runner_presets` | Named presets: the fixed `sd-cli` arguments of each. |
-| `terminal.image.presetOptions` | attrs of (submodule) | `{}` | `image_runner_options` | Per-preset options, by preset name (the four below). |
+| `terminal.image.presetOptions` | attrs of (submodule) | `{}` | `image_runner_options` | Per-preset settings keyed by the preset name. |
+| `terminal.image.presetOptions.<name>.label` | string | `""` | `image_runner_options` | Image model menu label, up to 40 printable characters. By default WI shows the detected model and preset, or the preset name alone. |
 | `terminal.image.presetOptions.<name>.reference` | boolean or "edit" | `true` | `image_runner_options` | `true`: a reference is the picture to change; `"edit"`: it goes to an instruction model as `-r`; `false`: none. |
 | `terminal.image.presetOptions.<name>.referenceArgs` | list of string | `[]` | `image_runner_options` | Arguments added only when a reference is given. |
 | `terminal.image.presetOptions.<name>.strength` | number between 0.05 and 1 | unset | `image_runner_options` | Default distance from the reference (0.75 when unset). |
@@ -219,7 +278,7 @@ option is null and the config key keeps its default.
 | Option | Type | Default | Config key | What it does |
 |---|---|---|---|---|
 | `terminal.desk.workWorkspace` | string | unset | `desk_work_workspace` | The assistant's own workspace. Default the named workspace `assistant-work`. |
-| `terminal.desk.foregroundErrands` | boolean | `true` | `desk_foreground_errands` | Let a launcher errand that asks to see something open up to three pages in front within two minutes. Set to `false` for [background placement](DESKTOP.md#where-windows-go). |
+| `terminal.desk.foregroundErrands` | boolean | `true` | `desk_foreground_errands` | Let a launcher chat that asks to see something open up to three approved pages in front within two minutes. Set to `false` for [background placement](DESKTOP.md#where-windows-go). |
 | `terminal.desk.browser` | list of string | `[]` | `desk_browser` | Program that opens a page (the address is appended). Empty: `xdg-open`. |
 | `terminal.desk.browserNewWindow` | list of string | `[]` | `desk_browser_new_window` | Command to open a separate window, such as `["firefox" "--new-window"]`. An existing tab cannot be moved to the assistant's workspace. |
 | `terminal.desk.monitors` | attrs of string | `{}` | `desk_monitors` | Your names for monitors: alias to connector or part of the model name. |
@@ -255,7 +314,10 @@ option is null and the config key keeps its default.
 
 | Option | Type | Default | Config key | What it does |
 |---|---|---|---|---|
+| `terminal.indexSources` | list | `[]` | `index_sources` | Show live opt-outs for external collectors that honor WI’s [indexing markers](SECURITY.md#background-indexing). Values are `clipboard` and `terminal`. |
 | `terminal.tmux.enable` | boolean | `false` | `tmux_enabled` | Enable [tmux reads, indexing and connected builds](TMUX.md). |
+| `terminal.tmux.index` | boolean | `true` | `tmux_index_enabled` | With tmux enabled, start the watcher and offer search. Turn off to keep only on-demand access. |
+| `terminal.tmux.allowReads` | boolean | `false` | `tmux_allow_reads` | Allow tool-enabled chats to list, read and search panes without prompting. |
 | `terminal.tmux.indexService` | string or null | `null` | | Tie the indexer to this systemd user service. |
 | `terminal.browser.enable` | boolean | `false` | `browser_enabled` | Give the assistant the browser tools. |
 | `terminal.browser.endpointFile` | string | unset | `browser_endpoint_file` | The browser's `DevToolsActivePort` file. Default: the Brave Flatpak's. |

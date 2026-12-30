@@ -168,6 +168,20 @@ class SessionTest(unittest.TestCase):
         self.assertFalse(s.save("demo.rows", {}, "", {}, []))
         self.assertIsNone(s.load())
 
+    def test_expiry_only_removes_old_shell_snapshots(self):
+        current, expired = self.session(), self.session(WI_SESSION="pane-2")
+        self.assertTrue(expired.save("demo.rows", {}, "local", {}, []))
+        siblings = ("engine.json", "asks.json", "ask-1234abcd.json", "tmux-index.json", "voice.json", "a" * 21 + ".json")
+        for name in siblings:
+            (current.dir / name).write_text("untouched")
+        for path in current.dir.iterdir():
+            os.utime(path, (1, 1))
+        self.assertTrue(current.save("demo.rows", {}, "local", {}, []))
+        self.assertFalse(expired.file.exists())
+        self.assertEqual(current.load()["operation"], "demo.rows")
+        for name in siblings:
+            self.assertEqual((current.dir / name).read_text(), "untouched")
+
     def test_oversized_and_damaged_snapshots_are_dropped(self):
         s = self.session()
         self.assertFalse(s.save("demo.rows", {}, "", {"rows": ["x" * 400000]}, []))

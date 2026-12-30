@@ -596,6 +596,46 @@ class Configuration(Case):
 
 
 class Runs(Case):
+    def test_output_marker_is_private_separate_and_contains_only_file_metadata(self):
+        r = self.run_work(knobbed(write={"data/nested.csv": "confidential-output", "plot.png": "test"}))
+        root = Path(r["output_dir"])
+        marker = root.with_name(f".wi-{root.name}.json")
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("confidential-output", marker.read_text())
+        self.assertEqual([root / "plot.png", root / "data/nested.csv"], list(map(Path, r["files_written"])))
+        expected = {}
+        for name in ("data/nested.csv", "plot.png"):
+            info = (root / name).stat()
+            expected[name] = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+        self.assertEqual(json.loads(marker.read_text()), {"version": 1, "directory": [root.stat().st_dev, root.stat().st_ino],
+                                                        "files": expected})
+        # Later additions cannot replace the inventory of the original work.
+        (root / "extra.txt").write_text("personal")
+        self.assertFalse(work.record_outputs(root))
+        self.assertEqual(json.loads(marker.read_text())["files"], expected)
+
+    def test_no_marker_for_links_incomplete_scan_or_swapped_directory(self):
+        root = Path(work.output_dir(self.cfg(), self.env))
+        marker = root.with_name(f".wi-{root.name}.json")
+        original = root.stat()
+        (root / "chart.csv").write_text("data")
+        for target in (self.home / "notes.txt", self.home / "data"):
+            (root / "link").symlink_to(target)
+            self.assertFalse(work.record_outputs(root))
+            (root / "link").unlink()
+        os.link(self.home / "notes.txt", root / "linked.txt")
+        self.assertFalse(work.record_outputs(root))
+        (root / "linked.txt").unlink()
+        with mock.patch.object(work, "OUTPUT_MARKER_FILES", 0):
+            self.assertFalse(work.record_outputs(root))
+        with mock.patch.object(work, "OUTPUT_MARKER_LIMIT", 1):
+            self.assertFalse(work.record_outputs(root))
+        root.rename(root.with_name("moved"))
+        root.mkdir()
+        (root / "other.txt").write_text("private")
+        self.assertFalse(work.record_outputs(root, original))
+        self.assertFalse(marker.exists())
+
     def test_the_result(self):
         seen = []
         r = self.run_work(knobbed("count the samples", write={"stats.py": "print(1)", "plots/chart.png": "hex:" + PNG.hex()}), files=[self.sample], progress=seen.append)
@@ -623,6 +663,8 @@ class Runs(Case):
         r = self.run_work(knobbed(write={**files, "bad\nname.txt": "x"}))
         self.assertEqual((len(r["files_written"]), r["files_omitted"]), (50, 10))
         self.assertTrue(all(p.isprintable() for p in r["files_written"]))
+        root = Path(r["output_dir"])
+        self.assertEqual(len(json.loads(root.with_name(f".wi-{root.name}.json").read_text())["files"]), 61)
         os.symlink("/etc", Path(r["output_dir"]) / "link")
         self.assertEqual(work.written(r["output_dir"])[1], 60)                                  # a link is not followed or listed
 

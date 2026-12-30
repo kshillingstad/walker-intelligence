@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -332,10 +333,10 @@ class Approval(unittest.TestCase):
                            ({"action": "move", "selector": "0x1", "workspace": "2", "follow": True}, "desk.move")):
             self.assertEqual(self.kind("wi_desk_act", args), (want, True), args)
         for url in self.SAFE_PAGES:
-            self.assertEqual(self.kind("wi_desk_act", {"action": "open", "url": url}), ("open.web", True), url[:60])
+            self.assertEqual(self.kind("wi_desk_act", {"action": "open", "url": url}), ("open.web", False), url[:60])
             self.assertTrue(m.web_host(url))
         # where a page lands is wi's choice: the tool drops the placing arguments from an open, and no longer knows new_window
-        self.assertEqual(self.kind("wi_desk_act", {"action": "open", "url": "https://example.org/x", "follow": True, "workspace": "2"}), ("open.web", True))
+        self.assertEqual(self.kind("wi_desk_act", {"action": "open", "url": "https://example.org/x", "follow": True, "workspace": "2"}), ("open.web", False))
         self.assertEqual(self.kind("wi_desk_act", {"action": "open", "url": "https://example.org/x", "new_window": True, "workspace": "2"}), (None, False))
         self.assertEqual([m.web_host(u) for u in self.SAFE_PAGES[2:5] + self.SAFE_PAGES[7:8]], ["example.org", "docs.example.org", "example.org", "example.org"])
 
@@ -380,17 +381,103 @@ class Approval(unittest.TestCase):
         unsafe = [ask("wi_desk_act", action="open", url="file:///etc/passwd"), ask("wi_desk_act", action="open", url="https://a.example@b.example/"),
                   ask("wi_shell", command="true"), ask("wi_image"), {"id": "per_2", "session": "ses_a"}, {}]
         self.assertEqual([m.decide(p, "ask") for p in safe + unsafe], [""] * 11)
-        self.assertEqual([m.decide(p, "smart") for p in safe + unsafe], ["safe"] * 5 + [""] * 6)
-        self.assertEqual([m.decide(p, "auto") for p in safe + unsafe], ["auto"] * 5 + [""] * 6)
-        self.assertEqual([m.decide(p, "all") for p in safe + unsafe], ["all"] * 11)
+        self.assertEqual([m.decide(p, "smart") for p in safe + unsafe], ["safe"] * 4 + [""] * 7)
+        self.assertEqual([m.decide(p, "auto") for p in safe + unsafe], ["auto"] * 4 + [""] * 7)
+        self.assertEqual([m.decide(p, "all") for p in safe + unsafe], ["all"] * 4 + [""] * 3 + ["all"] * 4)
         for mode in ("", "Smart", "SMART", None, 1, True, "always", ["smart"]):
             self.assertEqual([m.decide(p, mode) for p in safe + unsafe], [""] * 11, mode)
         always = {("ses_a", "open.other"), ("ses_a", None), ("ses_a", "desk.go"), ("ses_a", "open.web"), ("ses_b", "image")}
         for mode in ("ask", "smart", "auto"):                                                                # what open is handed is never allowed as a class
             self.assertEqual([m.decide(p, mode, always) for p in unsafe], [""] * 6, mode)
-        self.assertEqual([m.decide(p, "ask", always) for p in safe], ["", "always", "", "", "always"])        # the class allowed on a card, in its conversation
+        self.assertEqual([m.decide(p, "ask", always) for p in safe], ["", "always", "", "", ""])
         self.assertEqual(m.decide({**safe[0], "session": "ses_b"}, "ask", always), "always")                 # another conversation's "always" is not this one's
         self.assertEqual(m.decide({**safe[1], "session": "ses_b"}, "ask", always), "")
+
+    def test_private_read_cards_require_a_decision_in_every_window_mode(self):
+        for tool in ("wi_memory_search", "tmux_list", "tmux_read", "tmux_search"):
+            p = asking(tool, {"query": "password=placeholder", "pane": "%2"})
+            self.assertIn("this chat", m.permission_text(p))
+            self.assertNotIn("placeholder", m.permission_text(p))
+            for mode in m.APPROVALS:
+                self.assertEqual(m.decide(p, mode), "")
+                self.assertEqual(m.tool_runs(tool, "ask", mode), "asks every time")
+
+    def test_web_needs_its_own_chat_grant_even_in_allow_all(self):
+        links = m.WebLinks()
+        request = asking("browser_open", {"url": "https://EXAMPLE.org:443/docs"})
+        sibling = asking("wi_desk_act", {"action": "open", "url": "https://example.org/help"})
+        for mode in m.APPROVALS:
+            for p in (request, sibling, asking("browser_tabs"), asking("browser_read"), asking("browser_picture"),
+                      asking("browser_follow", {"link": "L1"}), asking("browser_new"), asking("wi_desk_act", {"action": "open"})):
+                self.assertEqual(m.decide(p, mode, {("ses_a", "open.web")}, web_links=links), "")
+        self.assertEqual(m.web_origin(request), "https://example.org")
+        links.begin(request)
+        links.finish(request, "https://example.org", True)
+        for mode in m.APPROVALS:
+            self.assertEqual(m.decide(sibling, mode, web_links=links), "web")
+            self.assertEqual(m.decide({**sibling, "session": "ses_b"}, mode, web_links=links), "")
+            for url in ("http://example.org", "https://sub.example.org/", "https://example.org:444/", "https://example.org/delete"):
+                self.assertEqual(m.decide(asking("browser_open", {"url": url}), mode, web_links=links), "")
+        links.disconnect("ses_a")
+        self.assertEqual(m.decide(sibling, "all", web_links=links), "")
+
+    def test_auto_web_is_explicit_narrow_and_revocable(self):
+        links = m.WebLinks()
+        links.auto.add("ses_a")
+        for p in (asking("browser_read"), asking("browser_read", {"part": 2}),
+                  asking("browser_open", {"url": "https://example.org/"}), asking("wi_desk_act", {"action": "open", "url": "https://docs.example.org/"})):
+            self.assertEqual(m.decide(p, "auto", web_links=links), "web")
+            self.assertEqual(m.decide({**p, "session": "ses_b"}, "auto", web_links=links), "")
+            for mode in ("smart", "ask", "all"):
+                self.assertEqual(m.decide(p, mode, web_links=links), "")
+        for tool, args in (("browser_tabs", {}), ("browser_picture", {}), ("browser_follow", {"link": "L3"}),
+                           ("browser_read", {"tab": 2}), ("browser_read", {"unexpected": "input"}),
+                           ("browser_read", {"part": False}), ("browser_read", None),
+                           ("browser_open", {"url": "https://example.org/", "extra": "oops"}),
+                           ("browser_press_button", {"control": "C7"}), ("browser_type", {"field": "F5"})):
+            self.assertEqual(m.decide({**asking(tool), "args": args}, "auto", web_links=links), "")
+        for url in self.LOCAL + self.LEAKY + self.UNSAFE_PAGES + ("http://example.org", "https://example.org/delete", "https://example.org:0/"):
+            for p in (asking("browser_open", {"url": url}), asking("wi_desk_act", {"action": "open", "url": url})):
+                self.assertEqual(m.web_origin(p), "", url)
+                self.assertEqual(m.decide(p, "auto", web_links=links), "", url)
+        links.clear()
+        self.assertEqual(m.decide(asking("browser_read"), "auto", web_links=links), "")
+
+    def test_web_grant_uses_full_arguments_and_never_outlives_revocation(self):
+        links = m.WebLinks()
+        url = "https://example.org/" + "a" * 500 + "/end"
+        p = asking("browser_open", {"url": url}, state="waiting")
+        p["input"] = "url=https://other.example.org/"
+        item, = m.view_items([], [p])
+        self.assertIn(url, item["text"])
+        self.assertEqual(m.permission_text(asking("browser_read", {"tab": "7"})), "Read tab 7")
+        self.assertTrue(m.permission_text(asking("wi_desk_act", {"action": "open", "url": "https://good.example@evil.example/a"})).startswith("Open evil.example\n"))
+        self.assertIn("a" * 195, m.permission_text(asking("browser_type", {"text": "a" * 195, "field": "F1"})))
+        self.assertEqual(item["site"], "https://example.org")
+        links.begin(p)
+        links.finish(p, item["site"], False)
+        self.assertFalse(links.sites)
+        links.begin(p)
+        links.disconnect("ses_a")
+        links.finish(p, item["site"], True)
+        self.assertFalse(links.sites)
+        links.begin(p)
+        p["args"]["url"] = "https://other.example.org/"
+        links.finish(p, item["site"], True)
+        self.assertFalse(links.sites)
+
+    def test_web_approval_rechecks_the_engine_and_revocation_before_reply(self):
+        client = mock.Mock()
+        p = asking("browser_open", {"url": "https://example.org/path"})
+        for waiting in ([], [{**p, "tool": "browser_read"}], [{**p, "session": "ses_b"}],
+                        [{**p, "args": {"url": "https://example.org/changed"}}]):
+            client.permissions.return_value = waiting
+            self.assertRaises(m.WiError, m.approve_web, client, p, lambda: True)
+        client.permissions.return_value = [p]
+        self.assertRaises(m.WiError, m.approve_web, client, p, lambda: False)
+        client.reply_permission.assert_not_called()
+        m.approve_web(client, p, lambda: True)
+        client.reply_permission.assert_called_once_with("ses_a", "per_1", True)
 
     def test_what_was_allowed_is_said_in_a_few_words(self):
         said = lambda tool, **args: m.done_text({"tool": tool, "args": args, "input": "x=1"})
@@ -474,6 +561,7 @@ class Direct(unittest.TestCase):
         bubble, picture, check = items
         self.assertEqual((bubble["text"], [p["path"] for p in bubble["images"]]), ("a red cube <b>", ["/tmp/example/ref.png"]))
         self.assertEqual((picture["path"], picture["caption"]), ("/tmp/example/pics/made.png", "quality · 18.2 s · from a reference at strength 0.8 · the last 12 words were not used"))
+        self.assertEqual(picture["cache"], self.PICTURE["path"])
         self.assertEqual((check["state"], m.verdict_text(check)), ("partial", "Partly matches: the hat is missing"))
         self.assertEqual(check["request"], {"text": "a red cube <b>", "preset": "quality", "size": "wide", "ref": "/tmp/example/ref.png", "strength": 0.8,
                                             "path": "/tmp/example/pics/made.png"})
@@ -761,6 +849,16 @@ class Attachments(unittest.TestCase):
         (self.dir / "photo.txt").write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 20)
         self.assertEqual(m.check_attachment(self.dir / "photo.txt", 4096)["name"], "photo.txt")
 
+    def test_reference_format_is_checked_by_content(self):
+        hidden_gif = self.dir / "animation.png"
+        hidden_gif.write_bytes(b"GIF89a" + bytes(16))
+        self.assertEqual(m.check_file(hidden_gif, 4096)["mime"], "image/gif")
+        with self.assertRaisesRegex(ValueError, "PNG, JPEG or WebP"):
+            m.check_file(hidden_gif, 4096, images_only=True)
+        hidden_png = self.dir / "still.gif"
+        (self.dir / "ok.png").rename(hidden_png)
+        self.assertEqual(m.check_file(hidden_png, 4096, images_only=True)["mime"], "image/png")
+
     def test_what_is_refused(self):
         (self.dir / "notes.png").write_text("just text")
         (self.dir / "evil\x1b[31m<b>.png").write_text("x")
@@ -925,15 +1023,17 @@ class WorkRequests(unittest.TestCase):
             self.assertEqual(m.request_class(tool, args), (kind, False))
             for mode in ("ask", "smart", "auto", "all"):
                 self.assertEqual(m.decide(asking(tool, args), mode, every, False), "", (tool, mode))
-        self.assertEqual(m.decide(asking("browser_read", {}), "all"), "all")                   # reading is not one of them (and the engine allows it itself)
+        self.assertEqual(m.decide(asking("browser_read", {}), "all"), "")
 
     def test_the_cards_in_plain_words(self):
+        site_note = "\nLast requested site was shop.example.org. The current page may be different."
         self.assertEqual(m.browser_words("browser_type", {"field": "Search (F4)", "text": "blue kettle", "search": True}, "shop.example.org"),
-                         "Type “blue kettle” into Search (F4) on shop.example.org, and run the search")
+                         "Type “blue kettle” into Search (F4) and run the search" + site_note)
         self.assertEqual(m.browser_words("browser_type", {"field": "F4"}), "Type into F4 on the page in your browser")
-        self.assertEqual(m.browser_words("browser_press_button", {"control": "Buy\x1b[31m <b>now</b>\n(C5)"}, "shop.example.org"), "Press Buy <b>now</b> (C5) on shop.example.org")
+        self.assertEqual(m.browser_words("browser_press_button", {"control": "Buy\x1b[31m <b>now</b>\n(C5)"}, "shop.example.org"), "Press Buy <b>now</b> (C5)" + site_note)
         self.assertEqual(m.browser_words("browser_press_button", None), "Press a button on the page in your browser")
-        self.assertEqual(m.permission_text(asking("browser_press_button", {"control": "C5"}), "example.org"), "Press C5 on example.org")
+        self.assertEqual(m.permission_text(asking("browser_press_button", {"control": "C5"}), "shop.example.org"), "Press C5" + site_note)
+        self.assertEqual(m.permission_text(asking("browser_press_button", {"control": "C5"}), "incomplete…"), "Press C5 on the page in your browser")
         card = m.work_card(work(True, task="sum\x1b[2J the <b>totals</b>", directory="/home/example/data", label="Strong <i>one</i>"))
         self.assertEqual(card, {"task": "sum the <b>totals</b>", "reads": ["the folder /home/example/data", "/home/example/table.csv"], "writes": f"a new folder under {m.PLACES['work']}",
                                 "label": "Strong <i>one</i>", "model": "cloud/strong-1", "remote": True, "where": "Strong <i>one</i>: REMOTE, off this device",
@@ -943,6 +1043,22 @@ class WorkRequests(unittest.TestCase):
         self.assertEqual(m.work_card(None)["where"], "an unknown model: REMOTE, off this device")
         self.assertEqual(m.permission_text(asking("wi_work", work=work(True))), "Send a task off this device, to Strong")
         self.assertEqual(m.permission_text(asking("wi_work", work=work(False))), "Run a task on this device with Example")
+
+    def test_remote_card_includes_the_entire_task_directory_and_each_filename(self):
+        from wi.work import MAX_FILES, PATH_LIMIT, TASK_LIMIT
+        cfg = {**m.config.load({}), "work_models": demo.fake_work_models()}
+        client = m.engine.Client({}, cfg, {})
+        task = "First line\n\t".ljust(TASK_LIMIT - 9, "a") + "last line"
+        prefix = "/part  one/" + "section/" * ((PATH_LIMIT - 40) // 8)
+        directory = prefix.ljust(PATH_LIMIT - 5, "d") + "/data"
+        paths = [prefix.ljust(PATH_LIMIT - 8, "x") + f"/{index:03}.csv" for index in range(MAX_FILES)]
+        args = {"task": task, "directory": directory, "files": paths, "model": "cloud/strong-1"}
+        perms = m.Permissions()
+        perms.add(client.permission({"id": "per_1", "sessionID": "ses_a", "action": "wi_work", "metadata": {"input": args}}))
+        card = m.view_items([], perms.of("ses_a"))[0]["work"]
+        self.assertTrue(card["remote"])
+        self.assertEqual(card["task"], task)
+        self.assertEqual(card["reads"], [f"the folder {directory}", *paths])
 
     def test_the_card_item_and_the_line_of_a_run_chosen_for_this_device(self):
         perms = m.Permissions()
@@ -1013,11 +1129,14 @@ class WorkRequests(unittest.TestCase):
         self.assertEqual(m.remote_banner({"remote": "true"}, told), "")
         self.assertEqual(m.remote_banner(None, told), "")
 
-    def test_typing_on_a_page_names_the_host_the_browser_was_sent_to(self):
+    def test_typing_card_does_not_claim_to_know_the_current_host_after_a_redirect(self):
         perms = m.Permissions()
         perms.add(asking("browser_type", {"field": "F4", "text": "kettle"}, call="call_2"))
-        opened = message("msg_1", "assistant", tool("call_1", "browser_open", "url=https://shop.example.org/cart"), tool("call_2", "browser_type", "field=F4", "running"))
-        self.assertEqual(m.view_items([opened], perms.of("ses_a"), True)[2]["text"], "Type “kettle” into F4 on shop.example.org")
+        opened = message("msg_1", "assistant", tool("call_1", "browser_open", "url=https://shop.example.org/cart",
+                                                    output="The address redirected to https://checkout.example.org/."),
+                         tool("call_2", "browser_type", "field=F4", "running"))
+        self.assertEqual(m.view_items([opened], perms.of("ses_a"), True)[2]["text"],
+                         "Type “kettle” into F4\nLast requested site was shop.example.org. The current page may be different.")
         followed = message("msg_1", "assistant", tool("call_1", "browser_open", "url=https://shop.example.org/"), tool("call_0", "browser_follow", "link=L3"),
                            tool("call_2", "browser_type", "field=F4", "running"))
         self.assertEqual(m.view_items([followed], perms.of("ses_a"), True)[3]["text"], "Type “kettle” into F4 on the page in your browser")      # a link may lead anywhere
@@ -1029,14 +1148,66 @@ class WorkRequests(unittest.TestCase):
         for bad in ("table.csv", "-rf", "~/x", ""):
             self.assertRaises(ValueError, m.open_argv, bad)
             self.assertRaises(ValueError, m.folder_argv, bad)
-        with mock.patch.dict(m.PLACES, {"pictures": "/home/example/Pictures/wi"}):
-            self.assertEqual(m.saved_path("Saved /home/example/Pictures/wi/20310312-a.png\nfast, 1024×1024, 6.1 s, seed 7"), "/home/example/Pictures/wi/20310312-a.png")
-            self.assertEqual(m.saved_path("Saved /home/example/Pictures/wi/a.png (too large to show inline)"), "/home/example/Pictures/wi/a.png")
-            for elsewhere in ("Saved /etc/passwd", "Saved /home/example/Pictures/wi/../../.ssh/id", "Saved made.png", "Saved /home/example/Pictures/wi", "", None, "x\nSaved /home/example/Pictures/wi/a.png"):
-                self.assertEqual(m.saved_path(elsewhere), "", elsewhere)
-            made = message("msg_1", "assistant", tool("call_1", "wi_image", "prompt=x", output="Saved /home/example/Pictures/wi/a.png\nfast, 64×64, 1 s, seed 7"),
-                           {"type": "image", "path": "/cache/abc.png", "name": "a.png"})
-            self.assertEqual([(i["path"], i["saved"]) for i in m.view_items([made]) if i["kind"] == "image"], [("/cache/abc.png", "/home/example/Pictures/wi/a.png")])
+
+
+class SavedPictures(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve() / "my pictures"
+        self.folder.mkdir()
+        self.path = self.folder / "made.png"
+        demo.png(self.path)
+        self.client = m.engine.Client({}, {"engine_home": tmp.name, "image_dir": str(self.folder)})
+
+    def result(self, path, *, inline=None, tool="wi_image", status="completed", budget=1):
+        note = "" if inline else " (too large to show inline)"
+        content = [{"type": "text", "text": f"Saved {path}{note}\nfast, 96×64, 1 s, seed 7"}]
+        if inline:
+            content.append({"type": "file", "uri": "data:image/png;base64," + base64.b64encode(inline).decode()})
+        state = {"status": status, "input": {"prompt": "a tree"}, "content": content}
+        parts = self.client.tool_parts("ses_pic", {"id": "call_1", "name": tool, "state": state}, [budget])
+        return [message("msg_1", "assistant", *parts)]
+
+    def test_saved_only_picture_has_one_card_and_one_matching_version(self):
+        result = self.result(self.path)
+        row, card = m.view_items(result)
+        version, = m.versions(result)
+        self.assertEqual((row["kind"], card["kind"], card["path"], card["saved"]), ("tool", "image", str(self.path), str(self.path)))
+        self.assertEqual((version["path"], version["key"], version["seed"], version["prompt"]), (card["path"], card["key"], 7, "a tree"))
+        for options in ({"tool": "wi_query"}, {"status": "error"}, {"status": "running"}, {"budget": 0}):
+            self.assertEqual([i["kind"] for i in m.view_items(self.result(self.path, **options))], ["tool"])
+
+    def test_the_live_result_and_reloaded_history_match(self):
+        data = {"sessionID": "ses_pic", "assistantMessageID": "msg_1", "id": "call_1", "name": "wi_image"}
+        content = [{"type": "text", "text": f"Saved {self.path} (too large to show inline)\nfast, 96×64, 1 s, seed 7"}]
+        convo = m.Conversation()
+        for suffix, extra in (("input.started", {}), ("called", {"input": {"prompt": "a tree"}}), ("success", {"content": content})):
+            for event in self.client.normalise({"type": "session.tool." + suffix, "data": {**data, **extra}}):
+                convo.apply(event)
+        self.assertEqual(m.view_items(convo.messages), m.view_items(self.result(self.path)))
+
+    def test_inline_picture_keeps_its_cached_copy_if_the_original_disappears(self):
+        data = self.path.read_bytes()
+        result = self.result(self.path, inline=data)
+        _, card = m.view_items(result)
+        self.assertEqual(card["saved"], str(self.path))
+        self.assertNotEqual(card["path"], str(self.path))
+        self.path.unlink()
+        self.assertEqual(Path(m.versions(result)[0]["path"]).read_bytes(), data)
+        _, again = m.view_items(self.result(self.path, inline=data))
+        self.assertEqual((again["path"], again["saved"]), (card["path"], ""))
+
+    def test_the_tool_cannot_name_another_file_or_follow_a_link(self):
+        outside = self.folder.parent / "outside.png"
+        demo.png(outside)
+        (self.folder / "link.png").symlink_to(outside)
+        (self.folder / "dir").symlink_to(self.folder.parent, target_is_directory=True)
+        (self.folder / "text.png").write_text("text")
+        os.mkfifo(self.folder / "pipe.png")
+        for path in ("/etc/passwd", outside, self.folder / "../outside.png", self.folder / "dir/outside.png", self.folder / "link.png",
+                     self.folder / "text.png", self.folder / "missing.png", self.folder / "pipe.png", "made.png", self.folder, "", f"x\nSaved {self.path}"):
+            self.assertEqual([i["kind"] for i in m.view_items(self.result(path))], ["tool"], path)
 
 
 class Documents(unittest.TestCase):
@@ -1183,6 +1354,23 @@ class Documents(unittest.TestCase):
 
 class Pictures(unittest.TestCase):
     """A picture the assistant asks to make shows its words to change; the pictures of a conversation line up in a strip."""
+
+    def test_review_and_replay_follow_the_configured_edit_preset(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(m, "COMFY"), mock.patch.dict(m.PLACES):
+            cfg = Path(home) / "config.json"
+            cfg.write_text(json.dumps({"image_runner": "/test/sd-cli", "image_runner_presets": {"fast": ["a"], "quality": ["b"]},
+                                       "image_runner_options": {"quality": {"reference": "edit"}}}))
+            presets = m.Engine({"HOME": home, "WI_CONFIG": str(cfg)}).presets()
+        self.assertEqual((presets["edits"], presets["default"]), (["quality"], "fast"))
+        for params, expected in (({}, "quality"), ({"preset": "fast"}, "fast"), ({"strength": 0.6}, "fast"),
+                                 ({"preset": "edit"}, "quality"), ({"reference": " "}, "fast")):
+            perms = m.Permissions()
+            perms.add(asking("wi_image", {"prompt": "fox", "reference": "/cache/a.png", **params}))
+            card = m.view_items([], perms.of("ses_a"))[0]["image"]
+            selected = m.image_preset(presets, card["preset"], reference=card["reference"], strength=card.get("strength"))
+            self.assertEqual(selected or presets["default"], expected)
+        self.assertEqual(m.image_preset(presets, "edit"), "quality")
+        self.assertEqual(m.image_preset({**presets, "names": ["fast", "edit", "quality"]}, "edit"), "edit")
 
     def test_a_picture_request_is_a_card_under_review_and_carries_its_words(self):
         p = asking("wi_image", {"prompt": "a fox\x1b[31m in a <b>hat</b>", "preset": "quality", "size": "wide", "reference": "/cache/a.png"})
@@ -1337,13 +1525,14 @@ class Capabilities(unittest.TestCase):
                          ["Example  ·  on this device  ·  default", "Strong <i>one</i>  ·  REMOTE: leaves this device, only when you click Send"])
         self.assertEqual(page["Image presets"], ["fast  ·  default  ·  can start from a reference picture", "quality  ·  can start from a reference picture", "sketch"])
         self.assertEqual(page["Looks things up"], ["wi_query: Run a read-only system query  ·  runs by itself"])
-        self.assertEqual(page["Acts on the desktop"], ["wi_desk_act: Focus or move a window, or open <b>a page</b>  ·  windows and plain web pages by itself, anything else asks"])
+        self.assertEqual(page["Acts on the desktop"], ["wi_desk_act: Focus or move a window, or open <b>a page</b>  ·  arranges windows automatically, web access requires permission in this chat"])
         self.assertEqual(page["Makes pictures"], ["wi_image: Generate an image and save it  ·  runs by itself"])
         self.assertEqual(page["Does work"], ["wi_work: Hand a task to a sandboxed coding agent  ·  asks every time; a remote model is always its own click"])
-        self.assertEqual(page["Uses your browser"], ["browser_read: Text of a tab  ·  runs by itself", "browser_type: Fill a field  ·  asks every time"])
+        self.assertEqual(page["Uses your browser"], ["browser_read: Text of a tab  ·  requires web permission in this chat", "browser_type: Fill a field  ·  asks every time"])
         self.assertEqual(page["Approvals"], [m.APPROVALS["smart"], "Picture prompts are not reviewed."])
         self.assertEqual(page["Where things are kept"], [f"Conversations: {tmp}/engine", f"Pictures: {tmp}", f"Work results: {tmp}/wi-work"])
-        self.assertEqual(page["What stays on this device"][1], "Only a hand-off to a remote work model (Strong <i>one</i>) leaves it, with its task and the files it reads, and only when you click Send.")
+        self.assertIn("Each chat needs its own web permission", page["What stays on this device"][1])
+        self.assertIn("Strong <i>one</i>", page["What stays on this device"][2])
         asked = dict(m.capability_page(caps, "ask", review=True))
         self.assertTrue(asked["Makes pictures"][0].endswith("asks first") and asked["Does work"][0].endswith("asks every time; a remote model is always its own click"))
         self.assertEqual(asked["Approvals"][1], "Picture prompts are shown for review before a picture is made.")
@@ -1358,7 +1547,7 @@ class Capabilities(unittest.TestCase):
     def test_a_page_from_little_or_from_hostile_values(self):
         local = dict(m.capability_page({"work_models": [{"name": "ollama-local/a", "label": "A", "remote": False, "default": True, "available": True}],
                                         "tools": [{"name": "mystery\x1b[31m", "about": "does\nthings <b>", "effect": "ask"}, "junk", {"name": None}]}, "ask"))
-        self.assertEqual(local["What stays on this device"][1], "No remote work model is configured: nothing can leave this device.")
+        self.assertIn("Web requests can send addresses", local["What stays on this device"][1])
         self.assertEqual(local["Other tools"][0], "mystery: does things <b>  ·  asks first")
         empty = dict(m.capability_page(None, "odd"))
         self.assertEqual((empty["Models"], empty["Image presets"], empty["Approvals"][0]), (["No model is configured."], ["No image preset is configured."], m.APPROVALS["ask"]))

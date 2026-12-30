@@ -1,16 +1,16 @@
-"""wi engine: the assistant's private, local-only opencode server. start | stop | status | models."""
+"""wi engine: the assistant's private opencode server. start | stop | status | models."""
 import argparse
 
 from wi import engine
 from wi.render import clean
 from wi.result import OK, WiError, emit, envelope, fail
 
-RESTART = "The model list changed since the engine started: run `wi engine stop` to use it"
+RESTART = "The model list or privacy rules changed since the engine started. Run `wi engine stop` before your next chat."
 
 
 def model_lines(models):
     return [f"{'*' if m['default'] else ' '} {m['name']}" + (f"  “{clean(m['label'], True)}”" if m["label"] != m["name"] else "")
-            + f"  as {m['id']}" + ("" if m["available"] else "  (not installed)") for m in models]
+            + f"  as {m['id']}" + ("" if m["available"] else f"  ({m.get('note') or 'not installed'})") for m in models]
 
 
 def run(argv, prog="engine"):
@@ -33,7 +33,8 @@ def run(argv, prog="engine"):
     if args.action == "stop":
         text = "Stopped the engine" if stopped else "The engine was not running"
     elif state["state"] == "running":
-        text = f"The engine is running on port {state['port']} (pid {state['pid']}) with {state['model']}, local only"
+        scope = "private hosts configured" if any(m.get("host") for m in state["models"]) else "local only"
+        text = f"The engine is running on port {state['port']} (pid {state['pid']}) with {state['model']}, {scope}"
     else:
         text = "The engine is stopped"
     if args.action == "status" and listed:

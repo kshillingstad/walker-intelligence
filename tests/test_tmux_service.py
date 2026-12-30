@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from wi import config, tmux, tmux_index
+from wi import config, indexing, tmux, tmux_index
 from wi.commands import tmux as command
 from wi.result import FAILURE, OK, UNAVAILABLE, USAGE
 
@@ -22,7 +22,7 @@ class TmuxService(unittest.TestCase):
         self.cfg = {"tmux_enabled": True, "pause_file": str(self.marker), "embedding_socket": ""}
         self.rows = [{"name": "ws-4", "pane": "%2", "session": "$1", "window": "@3",
                       "index": 3, "ref": "%2:test", "program": "make", "cwd": "/work"}]
-        self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": tmp.name}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"HOME": tmp.name, "XDG_RUNTIME_DIR": tmp.name}, clear=True))
         self.enterContext(patch.object(config, "load", return_value=self.cfg))
         self.panes = self.enterContext(patch.object(tmux, "panes", return_value=self.rows))
         self.read = self.enterContext(patch.object(tmux, "read", return_value="make done"))
@@ -73,6 +73,50 @@ class TmuxService(unittest.TestCase):
         self.assertEqual(clear.call_count, 2)
         self.assertEqual(self.read.call_count, 2)
         self.assertEqual(tmux_index.search("make", dict(self.cfg, tmux_enabled=True)), [])
+
+    def test_index_only_opt_out_stops_polling_but_keeps_masked_list(self):
+        self.cfg["tmux_index_enabled"] = False
+        self.rows[0].update(name="OTP=175369", cwd="/build/PIN=8972", program="930584")
+        row, = self.cli("list")["result"]["panes"]
+        self.assertEqual(row["ref"], self.rows[0]["ref"])
+        self.assertNotRegex(json.dumps(row), "175369|8972|930584")
+        self.assertEqual(self.cli("search", "make", expected=UNAVAILABLE)["error"]["code"], "tmux_index_disabled")
+        stop = Mock()
+        stop.is_set.side_effect = [False, True]
+        with patch.object(tmux_index, "refresh") as refresh:
+            self.assertEqual(command.watch(stop), OK)
+        stop.wait.assert_not_called()
+        refresh.assert_not_called()
+        self.read.assert_not_called()
+
+    def test_live_index_switch_idles_and_resumes_the_same_watcher(self):
+        indexing.set_enabled("terminal", False)
+        self.assertTrue((self.marker.parent / ".config/wi/no-terminal-index").is_file())
+        runtime = self.marker.parent / "wi" / tmux_index.FILE
+        stop = Mock()
+        stop.is_set.return_value = False
+        polls = iter(["resume", "pause", "wait", "resume", "stop"])
+
+        def next_poll(delay):
+            self.assertEqual(delay, 2)
+            event = next(polls)
+            if event in ("resume", "wait"):
+                self.assertFalse(runtime.exists())
+                self.assertEqual(self.cli("search", "make", expected=UNAVAILABLE)["error"]["code"], "tmux_index_paused")
+                if event == "resume":
+                    indexing.set_enabled("terminal", True)
+            else:
+                self.assertTrue(runtime.is_file())
+                self.assertEqual(self.cli("search", "make")["result"]["hits"][0]["text"], "make done")
+                if event == "pause":
+                    indexing.set_enabled("terminal", False)
+                else:
+                    self.cfg["tmux_index_enabled"] = False
+
+        stop.wait.side_effect = next_poll
+        self.assertEqual(command.watch(stop), OK)
+        self.assertEqual(self.read.call_count, 2)
+        self.assertFalse(runtime.exists())
 
     def test_sigterm_drops_index_and_restores_handler(self):
         before = signal.getsignal(signal.SIGTERM)

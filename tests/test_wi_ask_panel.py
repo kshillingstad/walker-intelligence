@@ -1,4 +1,9 @@
+import json
+from pathlib import Path
+import tempfile
+import time
 import unittest
+from unittest import mock
 
 from panel import ask_text
 
@@ -56,6 +61,7 @@ class Helpers(unittest.TestCase):
     def test_image_formatting(self):
         r = {"preset": "fast", "width": 1024, "height": 768, "seed": 123456, "seconds": 4.21}
         self.assertEqual(ask_text.meta_line(r), "Fast · 1024×768 · seed 123456 · 4.2 s")
+        self.assertEqual(ask_text.meta_line(r, "Draft 4B"), "Draft 4B · 1024×768 · seed 123456 · 4.2 s")
         self.assertEqual(ask_text.option_label("extra_wide"), "Extra Wide")
 
     def test_steps(self):
@@ -70,6 +76,7 @@ class Panel(unittest.TestCase):
         try:
             import gi
             gi.require_version("Gtk", "4.0")
+            gi.require_version("Gdk", "4.0")
             from gi.repository import Gdk, Gtk
             if not Gtk.init_check() or not Gdk.Display.get_default():
                 raise ImportError
@@ -77,13 +84,52 @@ class Panel(unittest.TestCase):
         except (ImportError, ValueError):
             self.skipTest("no GTK display")
         self.ask, self.Gtk = ask, Gtk
+        self.home = self.enterContext(tempfile.TemporaryDirectory())
 
-    def test_fake_image_matches_interface(self):
-        fake = self.ask.FakeImage
-        self.assertIn("fast", fake.PRESETS)
-        self.assertEqual(set(fake.SIZES) >= {"square", "wide", "tall"}, True)
-        r = fake.generate("x", "fast", "wide", seed=5)
-        self.assertEqual((r["seed"], r["size"], r["width"]), (5, "wide", 1344))
+    def panel(self, settings):
+        cfg = Path(self.home) / "config.json"
+        cfg.write_text(json.dumps(settings))
+        env = {"HOME": self.home, "WI_CONFIG": str(cfg), "WI_ASK_FAKE_IMAGE": "1"}
+        panel = self.ask.Panel(None, env)
+        self.addCleanup(panel.win.destroy)
+        panel.set_mode("image")
+        return panel
+
+    def test_runner_uses_the_configured_models_and_passes_the_preset_key_to_the_fake(self):
+        panel = self.panel({"image_runner": "/test/sd-cli",
+                            "image_runner_presets": {"detail": ["--diffusion-model", "/models/flux-3-image-klein-Q8_0.gguf"],
+                                                     "fast": ["-m", "/models/draft.gguf"]},
+                            "image_runner_options": {"fast": {"label": "Draft 4B"}}})
+        self.assertEqual(panel.picker.get_selected_item().get_string(), "Draft 4B")
+        panel.picker.set_selected(0)
+        self.assertEqual(panel.picker.get_selected_item().get_string(), "FLUX 3 Klein · Detail")
+        panel.size_buttons["wide"].set_active(True)
+        with mock.patch.object(tempfile, "mkdtemp", return_value=self.home):
+            panel.generate("x", seed=5)
+            deadline = time.monotonic() + 5
+            while panel.busy and time.monotonic() < deadline:
+                self.ask.GLib.MainContext.default().iteration(False)
+                time.sleep(0.01)
+        self.assertFalse(panel.busy)
+        r = panel.last_image
+        self.assertEqual((r["preset"], r["seed"], r["size"], r["width"]), ("detail", 5, "wide", 1344))
+        self.assertIn("FLUX 3 Klein · Detail", panel.content.get_first_child().get_next_sibling().get_text())
+
+    def test_custom_default_and_empty_runner_do_not_offer_comfyui_presets(self):
+        runner = {"image_runner": "/test/sd-cli"}
+        panel = self.panel({**runner, "image_runner_presets": {"poster": ["-m", "/models/poster.gguf"]}})
+        self.assertEqual(panel.picker.get_selected_item().get_string(), "poster")
+        self.assertEqual(panel.picker.get_model().get_n_items(), 1)
+        empty = self.panel(runner)
+        self.assertFalse(empty.picker.get_sensitive())
+        empty.submit("Draw a fox")
+        self.assertIn("No image preset", empty.report)
+        self.assertFalse(empty.busy)
+
+    def test_comfyui_keeps_both_models(self):
+        panel = self.panel({})
+        self.assertEqual(panel.presets, ["fast", "quality"])
+        self.assertEqual(panel.picker.get_selected_item().get_string(), "FLUX.1 Schnell · Fast")
 
     def test_fake_agent_matches_interface(self):
         events = []

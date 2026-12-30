@@ -23,11 +23,11 @@ What happens to the words, in order:
    through normal routing.
 3. **A label.** Anything else, up to 2,000 characters, gets one short call to
    the local model, which picks one of two labels:
-   - `act`: a short errand to do now on this desktop, with nothing to read
-     afterwards (open or arrange windows and pages). It runs as an
-     [errand](#errands).
-   - `chat`: anything to be answered, explained, looked up or discussed. It
-     becomes a new conversation, and the window opens on it.
+   - `act` runs a local [errand](#errands), such as moving an existing
+     window or changing workspaces.
+   - `chat` opens a conversation for questions, web requests and other work.
+     A request containing a web address always gets a chat, even if the model
+     chose `act`. The user can then review the address before opening it.
 
    The model is given the words and the name of a clearly recognised project,
    nothing else, and its reply is only ever compared with the two labels.
@@ -42,7 +42,7 @@ or too long, the window is opened on no conversation so that it can say what
 is wrong. Without the window installed the command exits with the error.
 
 ```console
-$ wi launcher ask --print "open the build dashboard"
+$ wi launcher ask --print "move the terminal to workspace 3"
 {"kind": "routed", "route": "errand", "by": "model", "project": null, "session": null, "opened": false, "seconds": 0.4}
 $ wi launcher ask --print "image: a red cube"
 {"kind": "routed", "route": "image", "by": "prefix", "project": null, "session": null, "opened": false}
@@ -50,8 +50,8 @@ $ wi launcher ask --print "image: a red cube"
 
 `--print` previews the route without opening a URL, starting an errand or
 creating a conversation. Ordinary requests still use the local model for
-classification. The `by` field shows `model`, `fallback` (no usable label)
-or `prefix` for image requests.
+classification. The `by` field shows `model`, `fallback` (no usable label),
+`url` for a web address that overrode an errand label or `prefix` for images.
 
 The command also accepts `wi-ask:<url-encoded words>`, the form Elephant's
 web-search entry passes. Enable the settings with
@@ -64,7 +64,7 @@ The same thing from a terminal:
 
 ```console
 $ wi chat "what is using port 8080"            # a conversation; the window opens
-$ wi chat --errand "bring up the build dashboard"
+$ wi chat --errand "focus the terminal"
 $ wi chat --session ses_a1b2c3 "and on port 9090?"
 $ wi chat --attach ~/shot.png "what does this error say"
 $ wi chat --model example/other-model:9b "and what would you say?"
@@ -78,24 +78,22 @@ $ wi chat --image --no-check "a lighthouse at dusk"  # skip the picture check
 
 ## Errands
 
-An errand runs with nobody there to approve anything, so it is a separate
-agent with fewer tools. The rules are in the engine's generated configuration,
-not in the model's instructions:
+Errands run unattended. The engine enforces a smaller set of tools for them.
 
 | | Conversation | Errand |
 |---|---|---|
-| `desk_act` (focus, move, go, open a page) | asks | allowed |
+| `desk_act` (focus, move, go, open a page) | asks | denied |
+| `desk_arrange` (focus, move, go) | denied | allowed |
 | `desk_list`, `projects`, `calc` | allowed | allowed |
 | `query`, `memory_search` | allowed | denied |
 | `image`, `work` | asks | denied |
-| browser tools | read and navigate allowed, type and press ask | all denied |
+| browser tools | web access requires this chat's permission, typing and presses ask each time | all denied |
 | [tmux](TMUX.md) | read when enabled, connect once per chat and session for commands | all denied |
 
-An errand can open a page without asking, including on your local network.
-It cannot run system queries or search memory, but an address could still
-contain details from your request, window titles or project information.
+An errand cannot open pages, read tabs, run system queries or search memory.
+It appears in the sidebar without opening the window. If the launcher
+misclassifies a request that needs the web, start a chat to approve it.
 See [what can leave this machine](SECURITY.md#what-can-leave-this-machine).
-The errand appears in the sidebar without opening the window.
 
 ## Where windows go
 
@@ -117,16 +115,16 @@ is decided by `wi`. Each moved window is recorded with the conversation that
 opened it in `$XDG_RUNTIME_DIR/wi/desk-opened.json` (at most 24, gone at
 logout).
 
-One exception is decided in code. An errand started from the launcher whose
-words begin by asking to see something (such as "bring up", "pull up", "open",
-"show me", "go to" or "launch", and not containing "background") opens
-its pages in front of you: at most three pages, for the next two minutes.
-`terminal.desk.foregroundErrands = false` turns the exception off.
+When a launcher chat begins with a request like "bring up", "open" or
+"show me", up to three approved desktop opens appear in front during the
+first two minutes. Include "background" in the request or set
+`terminal.desk.foregroundErrands = false` to keep them on the work workspace.
+This setting controls placement only. It never grants web access.
 
 `desk_act` can also focus or move an existing window and switch workspaces.
 In a chat, the window's [approval mode](ASSISTANT.md#approvals) determines
 whether you see a card. **Auto** can approve these actions in background
-chats. The `foregroundErrands` setting only affects where an errand opens pages.
+chats.
 
 ### Taking and sending windows
 

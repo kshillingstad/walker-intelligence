@@ -3,7 +3,7 @@ import argparse
 import signal
 from threading import Event
 
-from wi import config, tmux, tmux_index
+from wi import config, indexing, tmux, tmux_index
 from wi.render import clean
 from wi.result import OK, UNAVAILABLE, USAGE, WiError, emit, envelope, fail
 
@@ -14,9 +14,9 @@ def watch(stop):
     try:
         while not stop.is_set():
             cfg = config.load()
-            if not cfg.get("tmux_enabled"):
+            if not cfg.get("tmux_enabled") or not cfg.get("tmux_index_enabled", True):
                 break
-            if config.paused(cfg):
+            if config.paused(cfg) or not indexing.enabled("terminal"):
                 if not paused:
                     tmux_index.clear()
                 paused = True
@@ -66,10 +66,16 @@ def run(argv, prog="tmux"):
         if not cfg.get("tmux_enabled"):
             raise WiError("tmux_disabled", "Local tmux access is off.", "Enable terminal.tmux.enable to use it.", UNAVAILABLE)
         if args.action == "list":
-            rows = tmux.panes()
+            rows = [tmux.public_pane(row) for row in tmux.panes()]
             text = "\n".join(clean(f"{p['name']}:{p['index']} {p['pane']}  {p['program']}  {p['cwd']}", True) for p in rows)
             emit(envelope(operation, {"panes": rows}), as_json, text or "No tmux panes.")
         else:
+            if not cfg.get("tmux_index_enabled", True):
+                tmux_index.clear()
+                raise WiError("tmux_index_disabled", "Tmux indexing is off.", "Enable terminal.tmux.index to search.", UNAVAILABLE)
+            if not indexing.enabled("terminal"):
+                tmux_index.clear()
+                raise WiError("tmux_index_paused", "Terminal indexing is paused.", "Resume indexing in the assistant's privacy settings.", UNAVAILABLE)
             if not args.query.strip():
                 raise WiError("invalid_argument", "Give some text to search for.", "", USAGE)
             hits = tmux_index.search(args.query, cfg)

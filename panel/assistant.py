@@ -50,6 +50,10 @@ class App(Gtk.Application):
         if first:
             backend = self.backend()
             self.window = Window(self, backend, debug=bool(self.env.get("WI_ASSISTANT_DEBUG")))
+        if self.window.privacy_dialog:
+            self.window.privacy_dialog.present()
+            cmd.printerr_literal("Finish reviewing Privacy and data in the assistant first.\n")
+            return 1
         win = self.window.win
         for step in model.steps_for(opts, not first and win.get_visible(), not first and win.is_active()):
             if not (self.hidden and step in ("present", "raise")):

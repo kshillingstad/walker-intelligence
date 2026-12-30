@@ -14,7 +14,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from panel import ask_text
 from panel.review import STYLE, button, column, label
-from wi import ask, config
+from wi import ask, config, image
 
 EXTRA = """
 .brief .answer { font-size: 18px; font-weight: bold; }
@@ -23,7 +23,6 @@ EXTRA = """
 .brief .steps { font-size: 12px; color: @wi_base04; }
 .brief button.paused { opacity: 0.5; }
 """
-FALLBACK = ({"fast": "", "quality": ""}, {"square": (1024, 1024), "wide": (1344, 768), "tall": (768, 1344)})
 
 
 def png(path, w=256, h=256):
@@ -35,7 +34,6 @@ def png(path, w=256, h=256):
 
 class FakeImage:
     """WI_ASK_FAKE_IMAGE=1: the wi.image interface without a backend, for trying the panel."""
-    PRESETS, SIZES = FALLBACK
 
     @staticmethod
     def generate(prompt, preset="fast", size="square", seed=None, env=None, progress=None):
@@ -45,16 +43,9 @@ class FakeImage:
         time.sleep(1)
         path = Path(tempfile.mkdtemp()) / "fake.png"
         png(path)
-        w, h = FALLBACK[1][size]
+        w, h = image.SIZES[size]
         return {"path": str(path), "prompt": prompt, "preset": preset, "size": size, "width": w, "height": h,
                 "seed": seed or random.randrange(10**6), "seconds": 1.0}
-
-
-def image_module():
-    if os.environ.get("WI_ASK_FAKE_IMAGE"):
-        return FakeImage
-    from wi import image
-    return image
 
 
 class FakeAgent:
@@ -112,12 +103,9 @@ class Panel:
     def __init__(self, app, env=os.environ):
         self.latest, self.busy, self.mode, self.w, self.status, self.copied = ask_text.Latest(), False, "ask", {}, None, ""
         self.report, self.last_run, self.last_image, self.question, self.agent_run = "", None, None, "", None
-        self.fake = env.get("WI_ASK_FAKE_IMAGE")
-        try:
-            presets, sizes = image_module().PRESETS, image_module().SIZES
-        except ImportError:
-            presets, sizes = FALLBACK
-        self.preset, self.size = "fast" if "fast" in presets else next(iter(presets)), "square" if "square" in sizes else next(iter(sizes))
+        self.env = env
+        self.images = FakeImage if env.get("WI_ASK_FAKE_IMAGE") else image
+        self.size = "square"
         self.win = Gtk.ApplicationWindow(application=app, title="Ask", default_width=720, default_height=560)
         self.win.add_css_class("brief")
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
@@ -148,13 +136,21 @@ class Panel:
             switch.append(b)
         bar.append(switch)
         self.subdue()
-        self.options = Gtk.Box(spacing=12, visible=False)
-        box, self.preset_buttons = choices(presets, self.preset, lambda k: setattr(self, "preset", k))
-        self.options.append(box)
-        box, self.size_buttons = choices(sizes, self.size, lambda k: setattr(self, "size", k))
-        self.options.append(box)
-        bar.append(self.options)
         root.append(bar)
+        self.options = Gtk.Box(spacing=12, visible=False)
+        cfg = config.load(env)
+        self.presets = image.presets(cfg)
+        self.preset_labels = {key: image.preset_label(cfg, key) for key in self.presets}
+        self.picker = Gtk.DropDown.new_from_strings(list(self.preset_labels.values()) or ["No image presets"])
+        self.picker.set_tooltip_text("Image model")
+        self.picker.set_hexpand(True)
+        self.picker.set_sensitive(bool(self.presets))
+        if self.presets:
+            self.picker.set_selected(self.presets.index(image.default_preset(self.presets)))
+        self.options.append(self.picker)
+        box, self.size_buttons = choices(image.SIZES, self.size, lambda k: setattr(self, "size", k))
+        self.options.append(box)
+        root.append(self.options)
         self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.content = column(12)
         self.scroll.set_child(self.content)
@@ -165,7 +161,7 @@ class Panel:
                    "agent": "Ask something that needs looking around…"}
 
     def paused(self):
-        return bool(getattr(config, "paused", lambda cfg: False)(config.load(os.environ)))
+        return config.paused(config.load(self.env))
 
     def subdue(self):
         """Image and Agent need the models: dim their buttons while the desktop toggle is off. Returns the state."""
@@ -425,7 +421,10 @@ class Panel:
         if not prompt:
             self.clear()
             return self.render_message(ask.message("Describe an image", "For example: a lighthouse at dusk, oil painting"))
-        n, preset, size = self.latest.next(), self.preset, self.size
+        if not self.presets:
+            self.clear()
+            return self.render_message(ask.message("No image preset is configured", "Set image_runner_presets in the wi config."))
+        n, preset, size = self.latest.next(), self.presets[self.picker.get_selected()], self.size
         self.busy = True
         spin = Gtk.Box(spacing=8)
         spin.append(Gtk.Spinner(spinning=True))
@@ -435,8 +434,8 @@ class Panel:
 
         def work():
             try:
-                done = image_module().generate(prompt, preset, size, seed,
-                                               progress=lambda t: GLib.idle_add(update, t))
+                done = self.images.generate(prompt, preset, size, seed, env=self.env,
+                                            progress=lambda t: GLib.idle_add(update, t))
             except Exception as error:
                 done = ask.message(getattr(error, "message", "") or "The image could not be made",
                                    getattr(error, "hint", "") or "", "error")
@@ -474,7 +473,7 @@ class Panel:
         pic.set_can_shrink(True)
         pic.set_size_request(-1, 340)
         self.content.append(pic)
-        self.content.append(label(ask_text.meta_line(r), "meta"))
+        self.content.append(label(ask_text.meta_line(r, self.preset_labels.get(r["preset"])), "meta"))
         self.content.append(label(r["path"], "subtle"))
         row = Gtk.Box(spacing=8)
         for name, title, fn in (("copy-image", "Copy image", self.copy_image),

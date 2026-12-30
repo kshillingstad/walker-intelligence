@@ -53,8 +53,9 @@ def option_label(key):
     return key.replace("_", " ").replace("-", " ").title()
 
 
-def meta_line(r):
-    return f"{option_label(r['preset'])} · {r['width']}×{r['height']} · seed {r['seed']} · {r['seconds']:.1f} s"
+def meta_line(r, preset_label=None):
+    model = preset_label or option_label(r["preset"])
+    return f"{model} · {r['width']}×{r['height']} · seed {r['seed']} · {r['seconds']:.1f} s"
 
 
 def parse_steps(text):

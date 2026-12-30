@@ -51,11 +51,18 @@ keeps its current colors.
   tables have their own buttons. Copying a block preserves indentation and tabs
   and leaves out the fences. **Copy command** on a tmux card copies the command
   without connecting or running it.
-- **Pictures** are scaled to fit with Open folder and Copy path, and Open ComfyUI for pictures
-  the image tool made (with the one-shot image program there is no page to open, and the button says so). A picture is decoded off the main loop and kept at display size; one whose header claims more
-  than 8,000 pixels on a side or 40 megapixels is not decoded at all. Open folder goes to where the picture was
-  saved (the image folder, or a work run's output folder) with the file selected (`nautilus --select PATH`, else
-  `xdg-open` of the folder), not to the engine's cached copy.
+- **Pictures** open in the chat when you click the preview. Use **1:1** to
+  scroll at actual size, **Fit** to see the whole image and **F11** to switch
+  fullscreen. **Escape** returns to your draft. A preview blocks chat and
+  approval shortcuts. **Copy image** and **Ctrl+C** in the preview copy
+  full-size pixels to the desktop clipboard.
+- **Open in browser** hands one local image to the desktop's HTML application.
+  It needs no automation or web connection. The browser may keep history.
+  In the image's **⋯** menu, **Open in image viewer** uses the desktop image
+  handler, **Open folder** selects the saved file when possible and **Copy path**
+  copies its location. A saved picture can have a separate conversation copy.
+  ComfyUI pictures also offer a link to the studio. Inline textures stay small.
+  The viewer rejects images over 8,000 pixels on a side or 40 megapixels.
 - **A work step** (the assistant handed a task to the work tool) is one line with the tool's own first line: “Ran on
   … (this device)” or “(REMOTE: left this device)”, and a `REMOTE` tag when the run's own record says it left. It opens
   to the steps the run took. Pictures it wrote are shown as pictures; every other file is a row with Open (`xdg-open
@@ -74,7 +81,14 @@ keeps its current colors.
   steps aside while you pick. Attachments are chips you can remove before sending. The microphone records with
   [`wi voice`](VOICE.md) in `print` mode: press to start, press to stop, and the words land in the input for you
   to read and send. While an answer is being written the send button is a stop button.
-- **Image mode** is the picture button in the input row: see [Image mode](#image-mode).
+- **Ctrl+V** in the input pastes an image from the clipboard. **+ → Paste image**
+  does the same. Text paste still works. A copied picture becomes a removable
+  attachment and stays unsent until you send. The normal chat limit is four
+  images, 4 MiB each by default. In [Image mode](#image-mode) the new image
+  replaces the one reference. Use PNG, JPEG or WebP for a reference.
+- **Privacy and data** in the approvals menu lets you review and
+  [delete local data](SECURITY.md#deleting). This is available with the
+  engine stopped too.
 - **The model menu** beside the microphone names the model that answers and lists the configured ones
   (`engine_models`, by their labels; see [the engine](#the-engine)); one that is not installed is greyed
   and says so (opening the menu looks again, so a model pulled meanwhile can be chosen). With one model configured there is no menu. Choosing a model in an open conversation changes it from the
@@ -82,6 +96,12 @@ keeps its current colors.
   next new one. The window remembers the choice only until it is closed; the launcher and voice always use the
   default. The first answer after a change takes a few seconds longer while Ollama swaps the models, shown as the usual
   "Working…".
+- **Private hosts** appear in the same menu when [configured](CONFIGURATION.md#private-model-hosts).
+  Connecting authorizes that host and model for the selected chat. The banner identifies
+  the destination. **Use this device** switches back. New chats start on this device and
+  reopening the app requires a new connection before you continue a host chat.
+  If a connection drops, WI stops and lets you choose what to do. Host selection never
+  changes the launcher, voice, unattended errands or the separate work approval.
 - **The work model menu** beside it (“Work: …”, shown when more than one work model is configured) names the model a
   hand-off to the work tool uses in this conversation: see [Work and remote models](#work-and-remote-models).
 - **Ask again** under a finished answer lists the other installed models. It starts a new conversation with the
@@ -111,9 +131,10 @@ come from one table (`KEYS` in `panel/assistant_model.py`), and a test holds thi
 | Ctrl+L | Focus the input |
 | Ctrl+/ | Show these keys |
 | F1 | Show what the assistant can do |
+| F11 | Toggle fullscreen for the chat or image preview |
 | Escape | Close what is open on top, else hide the window |
 | **Requests** | |
-| Alt+A | Allow the waiting request (never one that leaves this device: that is a click) |
+| Alt+A | Allow a request except remote work or a new host or tmux connection |
 | Alt+D | Deny the waiting request |
 | **Pictures** | |
 | Alt+Left | Image mode: the picture made before |
@@ -135,7 +156,7 @@ Ctrl+Tab and Ctrl+Shift+Tab go through the list as it is shown (the most recentl
 Ctrl+K opens the quick switcher: type to filter by title and preview, Up and Down choose, Enter jumps, Escape closes.
 Ctrl+J goes to the next conversation that needs you, in this order: one waiting for your approval, one that finished
 while you were elsewhere (the dot in the list), one that is still running; pressed again it goes on to the next, and
-it says so when nothing needs you. A request that would leave this device is never answered by a key.
+it says so when nothing needs you. Sending work to a remote model requires a click on its own button.
 
 The conversation follows new replies while you are at the bottom. Scroll up
 to read earlier messages without losing your place as replies arrive. Choose
@@ -144,11 +165,14 @@ draft, expanded tool steps and focus in place.
 
 ## Image mode
 
-The picture button in the input row turns image mode on. The input then says so, a preset menu lists the configured
-presets (`image_runner_presets`, the default chosen) beside a shape menu (auto, square, wide, tall), and Send hands
-your words to the image program instead of the model: whole, unread and unchanged, up to 6,000 characters. The model
-cannot reword, shorten or refuse them, because it is not asked. The mode, the preset and the shape last until the
-window closes.
+Click the picture button to switch the chat and work menus to an **image model** picker.
+Choose a [preset](IMAGES.md#presets) such as **FLUX.1 Schnell · Fast**. The row above the prompt
+controls shape (auto, square, wide or tall), seed and reference strength. **Send** passes up to
+6,000 characters directly to the image program. The window remembers your preset and shape until
+it closes. Turn image mode off to return to the same chat model.
+
+For pictures requested by the assistant, enable **Review picture prompts** in the approvals menu.
+The card lets you switch image models or edit the prompt before clicking **Make it**.
 
 To reuse an attachment, click **Use as reference** under the picture in
 your message. This opens image mode and keeps your draft. Choose a preset
@@ -199,7 +223,7 @@ Read-only tools that the engine already allows keep working in every mode.
 | Setting | What runs without a card |
 |---|---|
 | **Ask every time** | Nothing that needs approval. Selecting this clears remembered grants. |
-| **Smart** (default) | Pictures in any chat. In the visible chat, focus and move windows, change workspace or open a plain public web address. |
+| **Smart** (default) | Pictures in any chat. In the visible chat, focus or move windows and switch workspaces. |
 | **Auto** | Smart actions in all chats, even when the window is hidden, plus validated local sandbox work with model-only network access. |
 | **Allow everything in this conversation** | A broader grant for this chat until the app exits. It can skip picture review and approve other open requests. The exceptions below still apply. |
 
@@ -207,24 +231,37 @@ Read-only tools that the engine already allows keep working in every mode.
 you are comfortable sharing. When the sandbox receives a folder, it can read
 its contents, including hidden files. See [what a run can see](WORK.md#what-a-run-can-see).
 
+**Background indexing** in **Privacy and data** lets you pause clipboard
+and terminal collection independently on supported desktops. The switches
+apply at the next collection check. [What they cover](SECURITY.md#background-indexing).
+
+**Desktop memory searches always ask.** Terminal reads ask by default.
+Neither Auto nor the single-chat override can approve these requests.
+Results can reach a connected private model.
+
 **Connecting [tmux](TMUX.md) is a separate decision in every mode.**
 Only **Connect and run** lets this chat start commands in the selected
 session. Those commands run as your user outside the sandbox. **Disconnect**
 blocks new commands and leaves existing builds running.
 
+**Web access requires a decision for each chat.** The first request has an
+**Allow once** button. A plain public HTTPS address can also offer **Trust
+site in this chat**. The grant covers direct opens on that exact origin.
+**Allow web in Auto for this chat** is a separate option in the approvals
+menu during Auto. It permits screened public HTTPS opens and reads of the
+current page, including in the background. **Revoke web access** returns to
+asking. [Web permissions and limits](BROWSER.md#what-is-enforced-and-where)
+explain what still prompts and what a page can disclose.
+
 **Remote or unverified work models, browser typing and pressing browser
 controls always require a decision.** Only the **Send to** button confirms
-a remote task. Smart and Auto also ask about unknown or malformed requests,
-applications, local URLs and addresses with queries or fragments.
-The [public address check](SECURITY.md#heuristics-and-what-they-miss) cannot
-detect information in paths or subdomains, or names that resolve to a local
-address. Choose **Ask every time** when working with sensitive data.
+a remote task. Smart and Auto also ask about unknown or malformed requests.
 
 - **Review picture prompts** lets you edit or deny a picture before it runs.
   A prompt you are editing stays open when you switch to Auto.
 - **Always in this chat** on a card remembers that action category until
-  the app exits. It is offered for pictures, window actions and plain public
-  pages. **Ask next time** on an automatic receipt returns to Ask every time.
+  the app exits. It is offered for pictures and window actions.
+  **Ask next time** on an automatic receipt returns to Ask every time.
 - The window saves Ask, Smart, Auto and the picture review preference in
   `assistant.json` next to the active config. This overrides the
   [starting mode](CONFIGURATION.md#approvals).
@@ -247,7 +284,7 @@ whose provider is not the local one is **remote**: its task and the files it rea
   leaves this device: the task and the files it reads go to PROVIDER/MODEL” (and, when the run would share this
   computer's network, that too). It has two answers besides Deny. **Run locally instead** sends nothing: the request is
   refused with a note asking for the same task on the local work model, and that one request then runs without a
-  second card (only if it comes in the same turn: after it, or after a failed refusal, the same task is a card again). **Send to MODEL** is the only thing in the window that sends anything off this device: it records your
+  second card if it arrives in the same turn. A later request or failed refusal brings the card back. **Send to MODEL** records your
   confirmation for exactly this task, these files and this model (`confirm_remote`, good once, for a minute) and then
   allows the request. No approval mode, no “allow always” and no key answers a remote request; were it allowed any
   other way, the tool itself would refuse to run it.
@@ -292,7 +329,7 @@ default; the work models, each local or remote; the image presets and which can 
 the assistant is given, by name with its one-line description, grouped (looks things up, acts on the desktop, makes
 pictures, does work, uses your browser when that is enabled) and whether it runs by itself or asks (the engine's rule
 for it, then this window's approval mode); the approval mode; where conversations, pictures and work results are
-kept; and what can leave this device. The page's line covers model and file traffic only (a hand-off to a remote work model, by your click); web addresses the assistant opens are also requests that leave this computer, and the page does not say so. See [SECURITY.md](SECURITY.md#what-can-leave-this-machine).
+kept, and what can leave this device through web access or a model handoff. See [SECURITY.md](SECURITY.md#what-can-leave-this-machine).
 
 ## The engine
 
@@ -312,17 +349,16 @@ $ wi engine start
 - **Its own directories.** `HOME` and the XDG directories of the server are folders under `engine_home` (default
   `~/.local/share/wi/engine`, mode 0700). Nothing of your environment is passed on but `PATH`, locale and time zone, so
   the server does not see the providers or logins of your own opencode.
-- **Local only, checked.** The generated configuration enables one provider, Ollama at `127.0.0.1:<ollama_port>`, and
-  switches off opencode's own probing for model servers on other local ports. Before the engine is reported ready its
-  provider list is read back; if it shows anything but that provider at that address, or a stored login, the server is
-  stopped and nothing is sent. Every conversation is created pinned to the local provider and the chosen model, read
-  back, and deleted again if it is not.
+- **Provider checks.** The engine enables local Ollama and any private hosts you configured.
+  It disables OpenCode's model server probes and verifies the exact set of loopback addresses
+  and absence of stored logins. It checks each new conversation's provider, model and tools
+  before sending anything.
 - **The password** is chosen by `wi` and passed in the server's environment. It is stored only in
   `$XDG_RUNTIME_DIR/wi/engine.json` (0600) with the server's pid and start time, and is never on a command line or in
   any output. A recorded server is reused only when that process still runs with the same start time and answers to it.
-- **Two agents.** `assistant` is for conversations and `errand` for unattended errands; what each may call is in
-  [TOOLS.md](TOOLS.md#what-each-agent-may-call). Every built-in opencode tool (shell, file reading and editing, web
-  fetch and the rest) is denied for both.
+- **Agents.** `assistant` handles conversations and `errand` runs unattended errands.
+  [TOOLS.md](TOOLS.md#what-each-agent-may-call) lists their permissions. Both deny built-in
+  OpenCode tools. Private host models without tool access use `chat-only`, which denies all tools.
 - **Models.** `engine_models` (`terminal.assistant.models`) lists installed Ollama models; the first is the default and
   the only one the launcher and voice use. Unset, it is `agent_base_model`, else `ollama_model`. Each is used through a
   large-context copy (`qwen3.5:9b` becomes `qwen3.5:9b-32k`, from `agent_context`), created in Ollama the first time it
@@ -360,9 +396,9 @@ drawn by GTK from its own widgets rather than read from the screen. With the sel
 - The work model you choose, and Try on a stronger model, reach the work tool through the assistant: it is told which
   model to ask for, and a small local model may still ask for another or not hand off at all. Whatever it asks for,
   the card says what would really run, and a remote run is only ever your click.
-- A card about typing or pressing in the browser shows the field or control as the assistant named it (often only its
-  number) and the host of the last page this conversation opened; after a followed link the host is not known and
-  the card says “the page in your browser”.
+- Before allowing typing or a button press, check the page in your browser. The card shows the field or control
+  the assistant named and, when known, the last site it requested. A redirect or navigation can change the
+  destination. After following a link, the card omits the site.
 - A question answered without any tool (when it was about this computer, your memory or a file) cannot be told apart
   from one that needed none, so nothing marks it.
 - Image steps and guidance cannot be set per picture: the image program takes them from the preset.

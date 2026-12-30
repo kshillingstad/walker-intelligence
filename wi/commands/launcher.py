@@ -2,7 +2,8 @@
 anything else becomes a conversation in the assistant app, and the command returns as soon as the words are sent.
 With --print it only says which. Nothing is printed on success otherwise.
 With launcher_route "auto" or "menu", `ask` computes and opens the answer menu instead, `rows` feeds it, and `act`
-handles a row on the stored answer."""
+handles a row on the stored answer. "auto" recommends a handoff when a local answer is unavailable. The user
+chooses whether to run it."""
 import argparse
 import json
 
@@ -30,7 +31,7 @@ def run(argv, prog="launcher"):
             print(json.dumps(launcher.rows(), ensure_ascii=False))
         elif (outcome := launcher.ask(args.words, dry=args.print)) is None:
             pass
-        elif outcome.get("kind") == "routed":           # sent on to the assistant, the agent or an OpenCode session: no menu
+        elif outcome.get("kind") == "routed":           # direct request or route preview
             if args.print:
                 print(json.dumps(outcome, ensure_ascii=False))
         elif args.print:

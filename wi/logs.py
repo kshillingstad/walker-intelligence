@@ -13,14 +13,42 @@ LONG = 2000         # characters kept per line
 PRE_CUT = 20000     # bound regex work on one huge line; the rest is never shown
 
 REDACTED = "[redacted]"
-SAFE_VALUE = re.compile(r"\[redacted\]|[$<{%*]|(?:true|false|null|none|yes|no|required|optional|string)\b", re.I)
+SAFE_VALUE = re.compile(r"\[redacted\][\]}).]*|\*+|\$(?:\{\w+\}|[A-Z_]\w*)|true|false|null|none|yes|no|required|optional|string", re.I)
+# A numeric credential looks exactly like a counter. Keep numbers only in known
+# metric contexts, and give an explicit credential label priority over a unit.
+METRIC_NAME = r"(?:tokens(?:[_.-](?:used|total|remaining))?|count|ttl|size|limit|length|bytes|attempts|passed|failed)"
+METRIC = re.compile(r"(?:^|[_.-])" + METRIC_NAME + "$", re.I)
+COUNTER_BEFORE = re.compile(
+    r"\b(?:build(?:[ _-]?(?:id|number))?|commit|line|bytes|rows|items|steps|samples|records|packets|files|requests|"
+    r"pid|errors|tests|(?:[\w.-]+[_.-])?" + METRIC_NAME + r""")\b["']?[ \t]*[:=#]?[ \t]*["']?$""", re.I)
+COUNTER_AFTER = re.compile(r"[ \t]+(?:[kmgt]i?b|bytes|rows|items|steps|samples|records|packets|files|requests|errors|tests|tokens)\b", re.I)
+CODE_LABEL = (r"(?:pin|[th]?otp|[2m]fa|passcode|(?:verification|security|confirmation|login|auth(?:entication)?|"
+              r"one[ _-]?time)[ _-]?(?:code|pin|password))")
+WG_LABEL = r"(?:(?:pre[ _-]?shared|private)[ _-]?key|psk)"
+ASSIGN_SEP = r"""["']?[ \t]*[:=][ \t]*(?:\r?\n[ \t]*(?![\w.-]+[ \t]*[:=][ \t]))?"""
+LABEL_SEP = (r"""["']?(?:[ \t]+(?:for[ \t]+[^:=,;\n]{1,96}?|\([^\n)]{1,96}\)))?"""
+             r"(?:[ \t]*[:=#][ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:(?:is|was)\b(?:[ \t]*[:=#])?[ \t]*(?:\r?\n[ \t]*)?)?)")
+VALUE = r"""(?P<value>"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\d+(?:[ \t]+\d+){1,7}(?!\w)|[^\s"',;&]+)"""
 
 
 def _assignment(m):
+    # Browser field descriptions carry a reference and deliberately omit the value.
+    if m.start() and m.string[m.start() - 1] == "{" and re.fullmatch(r"Password: password\}\(F[0-9]+\)", m[0]):
+        return m[0]
     value = m["value"].strip("\"'")
-    if len(value) < 4 or SAFE_VALUE.match(value) or re.fullmatch(r"[\d.,]+[a-zA-Z%]{0,3}", value):   # counts and sizes
+    if not value or SAFE_VALUE.fullmatch(value):
+        return m[0]
+    if METRIC.search(m["key"]) and re.fullmatch(r"[\d.,]+[a-zA-Z%]{0,3}", value):
         return m[0]
     return m["key"] + m["sep"] + REDACTED
+
+
+def _code(m):
+    before = m.string[max(0, m.start() - 64):m.start()]
+    after = m.string[m.end():m.end() + 24]
+    if COUNTER_BEFORE.search(before) or COUNTER_AFTER.match(after):
+        return m[0]
+    return REDACTED
 
 
 def _pem(m):
@@ -45,14 +73,23 @@ REDACTIONS = (
      re.compile(r"\b((?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token)([\"']?[ \t]*[:=][ \t]*)[^\n]+", re.I),
      r"\1\2" + REDACTED),
     ((" -u ", "--user "), re.compile(r"((?:^|\s)(?:-u|--user)[ =])[^\s:]+:[^\s]+"), r"\1" + REDACTED),
-    # The key may be part of a longer name (clientSecret, DB_PASS, my_password) and the value may be quoted.
-    (("pass", "pwd", "secret", "token", "key", "credential"),
-     re.compile(r"(?P<key>[A-Za-z0-9_.-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|credentials?|api[_-]?key|access[_-]?key|"
-                r"private[_-]?key|auth[_-]?key|signing[_-]?key)[A-Za-z0-9_.-]*)"
-                r"(?P<sep>[\"']?[ \t]*[:=][ \t]*)(?P<value>\"(?:[^\"\\\n]|\\.)*\"?|'[^'\n]*'?|[^\s\"',;&]+)", re.I), _assignment),
+    # A secret can be part of a longer variable name (clientSecret, DB_PASS).
+    # Start once per field and look ahead for the label to avoid repeated scans of long keys.
+    (("pass", "pwd", "secret", "token", "key", "credential", "pin", "otp", "code", "2fa", "mfa", "psk"),
+     re.compile(r"(?<![\w.-])(?=[\w.-]*(?:pass|pwd|secret|token|credentials?|(?:api|access|auth|signing)[_-]?key|"
+                + WG_LABEL + "|" + CODE_LABEL + r"\b))(?P<key>[\w.-]+)(?P<sep>" + ASSIGN_SEP + ")" + VALUE, re.I), _assignment),
+    # Also catch multiword labels and prompts such as "Your PIN is 0123".
+    (("pin", "otp", "code", "2fa", "mfa", "pass", "pwd"),
+     re.compile(r"(?<![a-z0-9])(?P<key>" + CODE_LABEL + r"(?:[ _-]?code)?|pass(?:word|wd|phrase)|pwd)"
+                r"(?P<sep>" + LABEL_SEP + r")(?=[\"']?\d)" + VALUE, re.I), _assignment),
+    (("key", "psk"),
+     re.compile(r"(?<![a-z0-9])(?P<key>" + WG_LABEL + r")(?P<sep>" + ASSIGN_SEP +
+                r"|[ \t]+(?:is[ \t]+|(?=[\w+/=-]{16})))" + VALUE, re.I), _assignment),
     (("password ", "passwd ", "passphrase "),
      re.compile(r"\b(pass(?:word|wd|phrase)(?: is| was)?[ \t]+)(?![:=\[])(?=\S*\d|\S*[^\w\s])(\S{6,})", re.I), r"\1" + REDACTED),
-    (("--",), re.compile(r"(--[\w-]*(?:password|token|secret|api-key)[ =])(?!\[redacted\])[^\s\-][^\s]*", re.I), r"\1" + REDACTED),
+    (("--",), re.compile(r"(?<![\w-])(--[\w-]*(?:password|token|secret|api-key)[ =])(?!\[redacted\])[^\s\-][^\s]*", re.I), r"\1" + REDACTED),
+    # Codes can arrive without any label, e.g. a copied second factor.
+    (("",), re.compile(r"\b(?:\d{6}|\d{3}[ -]\d{3})\b"), _code),
 )
 
 
@@ -157,6 +194,11 @@ def normalise(lines):
             lines[i] = line
         text = "\n".join(lines)
     return render.CONTROLS.sub("", text)
+
+
+def contains_credentials(text):
+    """Check a whole clipboard or index candidate, including overwritten terminal lines."""
+    return bool(redact(normalise(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")))[1])
 
 
 def load(stream, source="stdin"):

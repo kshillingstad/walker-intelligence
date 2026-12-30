@@ -18,9 +18,11 @@ class TmuxIndexTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.env = {"XDG_RUNTIME_DIR": tmp.name}
+        self.env = {"HOME": tmp.name, "XDG_CONFIG_HOME": str(Path(tmp.name) / "config"), "XDG_RUNTIME_DIR": tmp.name}
         self.file = Path(tmp.name) / "wi" / index.FILE
         self.pause = Path(tmp.name) / "paused"
+        self.optout = Path(self.env["XDG_CONFIG_HOME"]) / "wi" / "no-terminal-index"
+        self.optout.parent.mkdir(parents=True)
         self.cfg = {"tmux_enabled": True, "embedding_socket": "/example/embedding.sock", "pause_file": str(self.pause)}
         self.panes = self.enterContext(patch.object(index.tmux, "panes", return_value=[pane()]))
         self.read = self.enterContext(patch.object(index.tmux, "read", return_value="compile failed"))
@@ -62,6 +64,62 @@ class TmuxIndexTest(unittest.TestCase):
         self.embed.assert_not_called()
         self.assertFalse(self.file.exists())
 
+    def test_codes_and_keys_are_masked_before_embedding_indexing_and_lookup(self):
+        self.panes.return_value = [dict(pane(), name="PIN=7281")]
+        self.read.return_value = ("compile failed\nPIN: 6234\nO\x1b[31mTP=183745\n"
+                                  "PresharedKey = synthetic_key_value\n961527\npassword=8354\n"
+                                  "build #125944 failed")
+        self.refresh()
+        hit, = self.search("compile OTP: 175329")
+        self.assertEqual(self.embed.call_count, 2)
+        for text in (json.dumps(hit), self.file.read_text(), *(call.args[1] for call in self.embed.call_args_list)):
+            self.assertNotRegex(text, "7281|6234|183745|synthetic_key_value|961527|8354|175329")
+        self.assertIn("build #125944 failed", hit["text"])
+
+    def test_legacy_cache_is_scrubbed_and_old_vector_invalidated_before_search(self):
+        self.refresh()
+        self.embed.reset_mock()
+        data = json.loads(self.file.read_text())
+        data[pane()["ref"]]["text"] = "compile failed\nOTP: 835729"
+        self.file.write_text(json.dumps(data))
+        hit, = self.search("compile")
+        self.assertNotIn("835729", hit["text"])
+        cleaned = json.loads(self.file.read_text())[pane()["ref"]]
+        self.assertNotIn("835729", cleaned["text"])
+        self.assertEqual(cleaned["vector"], [])
+        self.embed.assert_not_called()
+        self.assertEqual(self.search("unrelated"), [])
+
+    def test_refresh_scrubs_legacy_rows_not_yet_recaptured(self):
+        self.refresh()
+        self.embed.reset_mock()
+        data = json.loads(self.file.read_text())
+        data[pane()["ref"]].update(text="compile failed\nPIN: 9837", vector=[])
+        self.file.write_text(json.dumps(data))
+        with patch.object(index, "CAPTURES", 0):
+            self.refresh()
+        self.assertIn("compile", self.embed.call_args.args[1])
+        self.assertNotIn("9837", self.embed.call_args.args[1])
+        self.assertNotIn("9837", self.file.read_text())
+
+    def test_filter_before_clipping_query(self):
+        self.refresh()
+        self.search("a " * 198 + "941276")
+        self.assertNotIn("9412", self.embed.call_args.args[1])
+
+    def test_indexing_opt_out_clears_snapshot_and_skips_capture_with_tmux_enabled(self):
+        self.refresh()
+        self.assertTrue(self.file.exists())
+        self.cfg["tmux_index_enabled"] = False
+        for operation in (self.read, self.embed, self.panes):
+            operation.reset_mock()
+        self.assertEqual(self.search("compile"), [])
+        self.assertFalse(self.file.exists())
+        self.assertEqual(self.refresh()["panes"], 0)
+        self.read.assert_not_called()
+        self.embed.assert_not_called()
+        self.panes.assert_not_called()
+
     def test_pause_during_capture_purges_even_preexisting_data(self):
         self.refresh()
         self.embed.reset_mock()
@@ -82,6 +140,41 @@ class TmuxIndexTest(unittest.TestCase):
         def pause(*args, **kwargs):
             self.pause.touch()
             return [0.6, 0.8]
+        self.embed.side_effect = pause
+        self.assertEqual(self.search("compile"), [])
+        self.assertFalse(self.file.exists())
+
+    def test_live_opt_out_during_capture_blocks_embedding_and_discards_runtime_snapshot(self):
+        self.refresh()
+        self.embed.reset_mock()
+
+        def pause(*args, **kwargs):
+            self.optout.touch()
+            return "new output"
+
+        self.read.side_effect = pause
+        self.assertEqual(self.refresh()["indexed"], 0)
+        self.embed.assert_not_called()
+        self.assertFalse(self.file.exists())
+        self.panes.reset_mock()
+        self.assertEqual(self.search("compile"), [])
+        self.assertEqual(self.refresh()["indexed"], 0)
+        self.panes.assert_not_called()
+        self.optout.unlink()
+        self.read.side_effect = None
+        self.assertEqual(self.refresh()["indexed"], 1)
+
+    def test_live_opt_out_during_embedding_blocks_storage_and_search_results(self):
+        def pause(*args, **kwargs):
+            self.optout.touch()
+            return [0.6, 0.8]
+
+        self.embed.side_effect = pause
+        self.assertEqual(self.refresh()["embedded"], 0)
+        self.assertFalse(self.file.exists())
+        self.optout.unlink()
+        self.embed.side_effect = None
+        self.refresh()
         self.embed.side_effect = pause
         self.assertEqual(self.search("compile"), [])
         self.assertFalse(self.file.exists())

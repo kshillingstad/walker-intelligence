@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import stat
 import sys
 import tempfile
@@ -71,10 +72,11 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("GET", "/api/info"):
             return self.reply(200, {{"data": {{}}}})
         if route == ("GET", "/api/provider"):
-            return self.reply(200, {{"data": k.get("providers", [{{"id": "ollama-local", "settings": {{"baseURL": "http://127.0.0.1:{ollama}/v1"}}}}])}})
+            made = json.load(open(os.environ["OPENCODE_CONFIG"]))["providers"]
+            return self.reply(200, {{"data": k.get("providers", [{{"id": p, "settings": v["settings"]}} for p,v in made.items()])}})
         if route == ("GET", "/api/model"):
-            made = json.load(open(os.environ["OPENCODE_CONFIG"]))["providers"]["ollama-local"]["models"]
-            return self.reply(200, {{"data": [{{"id": m, "providerID": "ollama-local"}} for m in made]}})
+            made = json.load(open(os.environ["OPENCODE_CONFIG"]))["providers"]
+            return self.reply(200, {{"data": [{{"id": m, "providerID": p}} for p,v in made.items() for m in v["models"]]}})
         if route == ("GET", "/api/credential"):
             return self.reply(200, {{"data": k.get("credentials", [])}})
         if route == ("GET", "/api/mcp"):
@@ -120,6 +122,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "POST" and rest == ["model"]:
                 SESSIONS[ident]["model"] = dict(body["model"], **k.get("switched", {{}}))
                 return self.reply(204)
+            if self.command == "POST" and rest == ["agent"]:
+                SESSIONS[ident]["agent"] = k.get("agent", body["agent"])
+                return self.reply(204)
             if self.command == "POST" and rest == ["interrupt"]:
                 return self.reply(200, {{"interrupted": True}})
             if self.command == "GET" and rest == ["permission"]:
@@ -137,9 +142,13 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = do_PATCH = handle_one
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 server.daemon_threads = True
+if knobs().get("ambiguous"):
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    note("listeners.jsonl", True)
 if knobs().get("password_line"):
     print("server password " + os.environ.get("OPENCODE_SERVER_PASSWORD", ""), flush=True)
-print("server listening on http://127.0.0.1:%d" % server.server_address[1], flush=True)
+    print("PIN: 4382 " * 10000, file=sys.stderr, flush=True)
+print("server listening on http://127.0.0.1:%d" % knobs().get("advertised", server.server_address[1]), flush=True)
 server.serve_forever(0.02)
 '''
 
@@ -253,15 +262,41 @@ class Lifecycle(Case):
         self.assertNotIn(password, " ".join(record["argv"]))
         self.assertNotIn(password.encode(), Path(f"/proc/{record['pid']}/cmdline").read_bytes())
         home = self.dir / "home/.local/share/wi/engine"
-        for text in (out.getvalue(), err.getvalue(), (home / "serve.log").read_text(), (home / "opencode.json").read_text()):
+        self.assertFalse((home / "serve.log").exists())
+        for text in (out.getvalue(), err.getvalue(), (home / "opencode.json").read_text()):
             self.assertNotIn(password, text)
         self.assertIn("local only", out.getvalue())
         self.assertNotIn("password", json.dumps(engine.status(self.env)))
 
-    def test_a_server_that_prints_its_password_has_its_log_emptied(self):
-        self.knobs(password_line=True)
-        engine.ensure(self.env)
-        self.assertEqual((self.dir / "home/.local/share/wi/engine/serve.log").read_text(), "")
+    def test_server_output_is_discarded_and_an_existing_log_is_untouched(self):
+        home = self.dir / "home/.local/share/wi/engine"
+        home.mkdir(parents=True, mode=0o700)
+        log = home / "serve.log"
+        log.write_text("older log")
+        with socket.socket() as unrelated:
+            unrelated.bind(("127.0.0.1", 0))
+            unrelated.listen()
+            self.knobs(password_line=True, advertised=unrelated.getsockname()[1])
+            svc = engine.ensure(self.env)
+            self.assertNotEqual(svc["port"], unrelated.getsockname()[1])
+            self.assertEqual(engine.listening_port(svc["pid"]), svc["port"])
+            self.assertTrue(engine.ours(self.state()))
+            self.assertFalse(engine.ours(dict(self.state(), password="wrong")))
+            for fd in (1, 2):
+                self.assertEqual(os.readlink(f"/proc/{svc['pid']}/fd/{fd}"), os.devnull)
+        self.assertEqual(log.read_text(), "older log")
+
+    def test_ambiguous_sockets_are_never_sent_a_password(self):
+        self.knobs(ambiguous=True)
+        listening = engine.listening_port
+        ready = self.fake / "listeners.jsonl"
+        # Do not race the server between opening its first and second sockets.
+        with mock.patch.object(engine, "START_WAIT", 1), \
+             mock.patch.object(engine, "listening_port", side_effect=lambda pid: listening(pid) if ready.exists() else None):
+            self.fails("engine_unavailable", engine.ensure, self.env)
+        self.assertTrue(ready.exists())
+        self.assertEqual(self.requests(), [])
+        self.assertFalse((self.dir / "home/.local/share/wi/engine/serve.log").exists())
 
     def test_a_stale_state_file_is_cleaned_up(self):
         first = engine.ensure(self.env)
@@ -293,6 +328,28 @@ class Lifecycle(Case):
         os.chmod(target, 0o600)
         target.write_text(json.dumps(dict(state, host="198.51.100.7")))
         self.assertIsNone(engine.read_state(target.parent))
+
+    def test_an_older_server_cannot_receive_a_new_prompt_before_a_restart(self):
+        svc = engine.ensure(self.env)
+        state = self.state()
+        state.pop("permission_version")
+        (self.dir / "run" / "wi" / "engine.json").write_text(json.dumps(state))
+        self.assertTrue(engine.status(self.env)["restart"])
+        err = self.fails("engine_outdated", engine.connect, self.env)
+        self.assertIn("wi engine stop", err.message)
+        self.assertTrue(asks.alive(svc["pid"], state["pid_start"]))
+        self.assertTrue(engine.stop(self.env))
+        self.assertNotEqual(engine.ensure(self.env)["pid"], svc["pid"])
+
+    def test_turning_off_automatic_tmux_reads_requires_a_fresh_server(self):
+        self.configure(tmux_enabled=True, tmux_allow_reads=True)
+        engine.ensure(self.env)
+        self.configure(tmux_enabled=True, tmux_allow_reads=False)
+        self.assertTrue(engine.status(self.env)["restart"])
+        self.fails("engine_outdated", engine.connect, self.env)
+        self.assertTrue(engine.stop(self.env))
+        engine.ensure(self.env)
+        self.assertFalse(engine.status(self.env)["restart"])
 
     def test_a_wrong_password_is_not_our_server(self):
         engine.ensure(self.env)
@@ -438,8 +495,8 @@ class Configuration(Case):
 
     def test_agents_and_their_permissions(self):
         c = self.generated()
-        unattended = {"wi_desk_act": "allow", "wi_image": "deny", "wi_memory_search": "deny", "wi_query": "deny"}   # it opens URLs unasked
-        for name, writes in (("assistant", {"wi_desk_act": "ask", "wi_image": "ask", "wi_work": "ask"}), ("errand", {**unattended, "wi_work": "deny"})):
+        unattended = {"wi_desk_act": "deny", "wi_desk_arrange": "allow", "wi_image": "deny", "wi_memory_search": "deny", "wi_query": "deny", "wi_work": "deny"}
+        for name, writes in (("assistant", {"wi_desk_act": "ask", "wi_desk_arrange": "deny", "wi_image": "ask", "wi_work": "ask"}), ("errand", unattended)):
             a = c["agents"][name]
             self.assertEqual(a["model"], {"providerID": "ollama-local", "model": MODEL})
             rules = {r["action"]: r["effect"] for r in a["permissions"]}
@@ -447,13 +504,14 @@ class Configuration(Case):
             for builtin in ("shell", "read", "edit", "webfetch", "websearch", "subagent", "glob", "grep"):
                 self.assertEqual(rules[builtin], "deny")
             self.assertEqual({k: v for k, v in rules.items() if k.startswith("wi_")},
-                             {"wi_memory_search": "allow", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow", **writes})
+                             {"wi_memory_search": "ask", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow", **writes})
         self.assertEqual(c["default_agent"], "assistant")
 
     def test_the_tool_server_is_this_wi_with_the_real_session(self):
         entry = self.generated()["mcp"]["servers"]["wi"]
         self.assertEqual((entry["type"], entry["command"][-1]), ("local", "mcp"))
         self.assertTrue(os.path.isabs(entry["command"][0]))
+        self.assertEqual(entry["environment"]["WI_CHAT_MCP"], "1")
         home = self.env["HOME"]
         self.assertLessEqual({"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "XDG_DATA_HOME": home + "/.local/share",
                               "XDG_RUNTIME_DIR": self.env["XDG_RUNTIME_DIR"], "HYPRLAND_INSTANCE_SIGNATURE": "sig_1",
@@ -792,6 +850,90 @@ class Pictures(Case):
         self.assertEqual(len(self.c.messages(self.id)), 10)             # delivered while it was being read: listed once
 
 
+class PrivateHosts(Case):
+    SERVER = {"label": "Home", "port": 19864, "models": {"base:9b": "Fast", "demo:12b": "Vision"}, "tool_models": ["base:9b"]}
+    CHAT = ("home@demo:12b", 19864)
+    TOOLS = ("home@base:9b", 19864)
+
+    def setUp(self):
+        super().setUp()
+        self.configure(engine_hosts={"home": self.SERVER})
+        self.online = self.enterContext(mock.patch.object(engine.hosts, "_installed", return_value={"base:9b", "demo:12b"}))
+        self.c = self.client()
+
+    def test_hosts_do_not_replace_local_models_or_create_remote_copies(self):
+        self.assertEqual([m["name"] for m in self.c.models()], ["base:9b", self.TOOLS[0], self.CHAT[0]])
+        self.assertEqual(self.c.create("first")["model"], "base:9b")
+        agent.ensure_model.reset_mock()
+        ident = self.c.create("hello", model=self.CHAT[0], confirmed_host=self.CHAT)["id"]
+        self.assertEqual(self.c.get(ident)["agent"], "chat-only")
+        self.c.send(ident, "one", confirmed_host=self.CHAT)
+        self.c.switch_model(ident, self.TOOLS[0], confirmed_host=self.TOOLS)
+        self.assertEqual(self.c.get(ident)["agent"], "assistant")
+        self.c.send(ident, "two", confirmed_host=self.TOOLS)
+        agent.ensure_model.assert_not_called()
+        self.assertEqual(self.requests("/model")[-1]["body"]["model"], {"providerID": "wi-home", "id": "base:9b:local"})
+        self.c.switch_model(ident, "base:9b")
+        self.c.send(ident, "three")
+        self.assertEqual(self.c.get(ident)["provider"], engine.PROVIDER)
+        self.assertEqual(self.c.create("next")["model"], "base:9b")
+
+    def test_missing_local_weights_never_turn_into_an_automatic_handoff(self):
+        self.installed.clear()
+        engine.stop(self.env)
+        client = self.client()
+        self.fails("agent_unavailable", client.create, "stay here")
+        self.assertFalse(self.requests("/prompt"))
+        private = client.create("approved", model=self.CHAT[0], confirmed_host=self.CHAT)
+        self.assertEqual(private["model"], self.CHAT[0])
+
+    def test_separate_llama_server_uses_its_exact_alias_and_requires_its_own_grant(self):
+        engine.stop(self.env)
+        self.configure(engine_hosts={"home": self.SERVER, "mini": {"label": "Home", "port": 19865,
+                       "backend": "llama.cpp", "models": {"inkling-2-mini": "Mini"}}})
+        client = self.client()
+        grant = ("mini@inkling-2-mini", 19865)
+        self.fails("host_confirmation", client.create, "blocked", model=grant[0], confirmed_host=self.CHAT)
+        with mock.patch.object(engine.hosts, "reachable", return_value=True):
+            conversation = client.create("test", model=grant[0], confirmed_host=grant)
+            ident = conversation["id"]
+            selected = client.get(ident)
+            self.assertEqual((selected["provider"], selected["model_id"], selected["agent"]),
+                             ("gguf-mini", "inkling-2-mini", "chat-only"))
+            self.fails("host_confirmation", client.send, ident, "blocked", confirmed_host=self.CHAT)
+            self.assertFalse(self.requests("/prompt"))
+            client.send(ident, "approved", confirmed_host=grant)
+            self.assertEqual(len(self.requests("/prompt")), 1)
+
+    def test_no_implicit_host_on_resume_image_check_or_approval(self):
+        self.fails("host_confirmation", self.c.create, "blocked", model=self.CHAT[0])
+        ident = self.c.create("first")["id"]
+        self.fails("host_confirmation", self.c.switch_model, ident, self.CHAT[0])
+        self.c.switch_model(ident, self.CHAT[0], confirmed_host=self.CHAT)
+        for token in (None, self.TOOLS, (self.CHAT[0], 19865)):
+            self.fails("host_confirmation", self.c.send, ident, "blocked", confirmed_host=token)
+        self.fails("host_confirmation", self.c.check, ident, "blocked")
+        self.fails("host_confirmation", self.c.image_turn, ident, "blocked")
+        self.fails("host_confirmation", self.c.reply_permission, ident, "per_1", True)
+        self.fails("host_confirmation", self.c.reply_permission, ident, "per_1", False, "continue")
+        self.c.reply_permission(ident, "per_1", False)
+        self.fails("invalid_argument", self.c.create, "blocked", "errand", kind="errand", model=self.CHAT[0], confirmed_host=self.CHAT)
+        self.assertFalse(self.requests("/prompt"))
+
+    def test_fail_closed_on_loss_of_endpoint_change_of_config_or_tool_policy(self):
+        ident = self.c.create("hi", model=self.CHAT[0], confirmed_host=self.CHAT)["id"]
+        self.online.return_value = None
+        self.fails("host_offline", self.c.send, ident, "blocked", confirmed_host=self.CHAT)
+        self.online.return_value = {"demo:12b"}
+        self.configure(engine_hosts={"home": dict(self.SERVER, port=19865)})
+        self.fails("engine_stale", self.c.send, ident, "blocked", confirmed_host=self.CHAT)
+        self.configure(engine_hosts={"home": self.SERVER})
+        self.knobs(agent="chat-only")
+        self.fails("engine_failed", self.c.switch_model, ident, "base:9b")
+        self.fails("engine_stale", self.c.send, ident, "blocked")
+        self.assertFalse(self.requests("/prompt"))
+
+
 class Models(Case):
     def setUp(self):
         super().setUp()
@@ -901,7 +1043,7 @@ class ForTheWindow(Case):
         with mock.patch.object(engine.work, "offered", return_value={"cloud/strong-1"}):
             caps = engine.capabilities(self.env)
         tools = {t["name"]: t["effect"] for t in caps["tools"]}
-        self.assertEqual(tools, {"wi_memory_search": "allow", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow",
+        self.assertEqual(tools, {"wi_memory_search": "ask", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow",
                                  "wi_desk_act": "ask", "wi_image": "ask", "wi_work": "ask"})
         rules = engine.opencode_config(config.load(self.env), self.env)["agents"]["assistant"]["permissions"]
         self.assertEqual({r["action"]: r["effect"] for r in rules if r["action"] in tools}, tools)          # the very rules the engine is started with
@@ -914,8 +1056,8 @@ class ForTheWindow(Case):
                                           "work": str(self.dir / "home" / "Documents" / "wi-work")})
         self.configure(browser_enabled=True)
         browser = {t["name"]: t["effect"] for t in engine.capabilities(self.env)["tools"] if t["name"].startswith("browser_")}
-        self.assertEqual(browser, {"browser_tabs": "allow", "browser_open": "allow", "browser_read": "allow", "browser_follow": "allow", "browser_type": "ask",
-                                   "browser_press_button": "ask", "browser_picture": "allow"})
+        self.assertEqual(browser, dict.fromkeys(["browser_tabs", "browser_open", "browser_read", "browser_follow", "browser_type",
+                                                "browser_press_button", "browser_picture"], "ask"))
 
     def test_a_work_step_lists_only_files_that_are_in_the_output_folder(self):
         cfg = config.load(self.env)

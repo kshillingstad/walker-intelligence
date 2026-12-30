@@ -11,13 +11,15 @@ import re
 import subprocess
 import sys
 
-from wi import asks, render
+from wi import asks, logs, render
 from wi.result import UNAVAILABLE, USAGE, WiError
 
 PANE = re.compile(r"%[0-9]+")
 REF = re.compile(r"%[0-9]+:[0-9a-f]{16}")
 SESSION_REF = re.compile(r"\$[0-9]+:[0-9a-f]{16}")
 MAX_COMMAND, MAX_LINES, MAX_BYTES = 2000, 200, 24 * 1024
+SENSITIVE = re.compile(r"""(?:pass(?:word|phrase|wd)|pwd|secret|token|api[-_]?key|credentials?)["']?[ \t]*[:=]""", re.I)
+OPAQUE = re.compile(r"[A-Za-z0-9_.-]{160,}")
 
 # Format only metadata, never pane titles, startup commands or client environments.
 FIELDS = ("pid", "session_id", "session_created", "session_attached", "window_id", "window_index",
@@ -102,13 +104,32 @@ def resolve(pane, env=None):
     raise WiError("tmux_stale", "That pane changed or closed.", "List the panes again before continuing.")
 
 
+def redact(text):
+    """Remove likely credentials before clipping a pane, indexing it or handing it to a tool."""
+    text = logs.normalise(text.split("\n"))
+    # A capture can start halfway through a printed key.
+    first_key = re.search(r"-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----", text)
+    if first_key and first_key[1] == "END":
+        text = logs.REDACTED + text[first_key.end():]
+    # Preserve short labels until the shared filter has checked adjacent lines.
+    lines = [logs.REDACTED if len(line) > logs.LONG else OPAQUE.sub(logs.REDACTED, line) for line in text.split("\n")]
+    filtered, _ = logs.redact("\n".join(lines))
+    return "\n".join(logs.REDACTED if SENSITIVE.search(line) else line for line in filtered.split("\n")).strip()
+
+
+def public_pane(row):
+    """Mask labels for the CLI and chat without changing the actual target, ID or working directory."""
+    return {**row, **{field: redact(row[field]) for field in ("name", "program", "cwd")}}
+
+
 def read(pane, env=None, lines=60):
     """Capture the tail without modifying tmux's copy buffers or selection."""
     if type(lines) is not int or not 1 <= lines <= MAX_LINES:
         raise WiError("invalid_argument", f"Choose between 1 and {MAX_LINES} lines.", exit=USAGE)
     row = resolve(pane, env)
     raw = _call("capture-pane", "-p", "-J", "-S", f"-{lines}", "-t", row["pane"], env=env)
-    text = render.clean(raw.decode("utf-8", "replace")).rstrip()
+    # A byte limit applied first can separate a value from the label that identifies it.
+    text = render.clean(redact(raw.decode("utf-8", "replace")))
     # A retained window puts the exit message on the last screen row. Its
     # padding on tall displays can otherwise push the whole build out of view.
     if row.get("dead"):

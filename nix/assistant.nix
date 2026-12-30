@@ -22,6 +22,7 @@ in
   stdenvNoCC.mkDerivation {
     pname = "wi-assistant";
     version = "0.1.0";
+    passthru.testEnv = {inherit python typelibs;};
     src = lib.fileset.toSource {
       root = ../.;
       fileset = lib.fileset.unions [
@@ -33,6 +34,8 @@ in
         ../panel/assistant_model.py
         ../panel/assistant_demo.py
         ../panel/assistant_selftest.py
+        ../panel/pictures.py
+        ../panel/privacy_controls.py
       ];
     };
     dontConfigure = true;

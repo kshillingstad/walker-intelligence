@@ -89,12 +89,17 @@ class Launcher(Base):
     def test_print_never_launches_a_browser(self):
         with tempfile.NamedTemporaryFile() as marker, mock.patch.dict(os.environ, self.env, clear=True):
             for route, words, want in (("chat", "https://example.org/", "url"), ("auto", "https://example.org/", "url"),
-                                       ("auto", "find some pictures", "web"), ("menu", "find some pictures", "web")):
+                                       ("auto", "find some pictures", "menu"), ("menu", "find some pictures", "menu")):
                 self.config(launcher_route=route, pause_file=marker.name)
                 with redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(cli.main(["launcher", "ask", "--print", words]), 0)
                 self.assertEqual(self.calls, [])
-                self.assertEqual(json.loads(out.getvalue()), {"kind": "routed", "route": want, "opened": False})
+                if want == "menu":
+                    rows = json.loads(out.getvalue())
+                    self.assertEqual([row["Text"] for row in rows], ["Intelligence is paused", "Search the web"])
+                    self.assertIn("find+some+pictures", rows[1]["Preview"])
+                else:
+                    self.assertEqual(json.loads(out.getvalue()), {"kind": "routed", "route": want, "opened": False})
         self.assertIsNone(launcher.load(self.env))
 
     def test_empty_and_long_become_message(self):
@@ -298,7 +303,7 @@ if __name__ == "__main__":
 
 
 class Combined(Base):
-    """The Ask row also searches memory, offers the web, and is a plain web search while paused."""
+    """The Ask row also searches memory and offers the web. Searching always takes a user action."""
 
     def fake_memory(self, items, seen):
         def run(argv, **kwargs):
@@ -338,6 +343,31 @@ class Combined(Base):
         self.assertEqual(rows[0]["Text"], RESULT["heading"])
         self.assertNotIn("From memory", [r["Text"] for r in rows])
 
+    def test_memory_is_masked_before_caching_and_when_reopening_legacy_answers(self):
+        self.config(launcher_memory=["memfind"])
+        hit = {"kind": "clipboard", "title": "OTP: 941832", "text": "PIN=2731\nPassword: 33399977", "score": 0.9}
+        with mock.patch.object(launcher.subprocess, "run", self.fake_memory([hit], [])):
+            self.ask(dict(RESULT))
+        folder = launcher.store_dir(self.env)
+        target = folder / "answer.json"
+        stored = [target, *folder.glob("ask-*.json")]
+        self.assertEqual(len(stored), 2)
+        for path in stored:
+            hits = str(json.loads(path.read_text())["outcome"]["memory"])
+            self.assertNotRegex(hits, r"941832|2731|33399977")
+            self.assertIn("[redacted]", hits)
+
+        raw = json.loads(target.read_text())
+        raw["outcome"]["memory"] = [hit]
+        target.write_text(json.dumps(raw))
+        self.assertNotRegex(str(launcher.rows(self.env)), r"OTP: 941832|PIN=2731|Password: 33399977")
+        launcher.act("copy-memory", 1, self.env)
+        self.assertIn("[redacted]", self.copied[-1])
+        self.assertNotRegex(self.copied[-1], r"2731|33399977")
+        self.assertEqual(json.loads(target.read_text()), raw)  # read-time filtering leaves old data alone
+        launcher.save(raw["outcome"], "reopen", self.env)
+        self.assertNotRegex(str(json.loads(target.read_text())["outcome"]["memory"]), r"941832|2731|33399977")
+
     def test_web_row_opens_an_escaped_address(self):
         self.ask(dict(RESULT), "what's up & why; $(id)")
         launcher.act("web", None, self.env)
@@ -346,14 +376,22 @@ class Combined(Base):
         self.assertTrue(argv[1].startswith("https://www.google.com/search?q=what%27s+up+%26+why%3B+%24%28id%29"))
         self.assertEqual(len(argv), 2)
 
-    def test_paused_is_a_plain_web_search(self):
+    def test_paused_offers_an_explicit_web_search_without_history(self):
         marker = os.path.join(self.env["XDG_RUNTIME_DIR"], "paused")
         open(marker, "w").close()
-        self.config(pause_file=marker, launcher_memory=["memfind"], launcher_web="https://search.example.invalid/?q=%s")
-        asked = self.ask(dict(RESULT), "how hot is my cpu")
-        self.assertEqual(asked, [])                                                   # no model, no memory search
-        self.assertEqual(self.calls[-1][0], ["xdg-open", "https://search.example.invalid/?q=how+hot+is+my+cpu"])
-        self.assertIsNone(launcher.load(self.env))
+        for route in ("auto", "menu"):
+            self.config(launcher_route=route, pause_file=marker, launcher_memory=["memfind"], launcher_web="https://search.example.invalid/?q=%s")
+            with mock.patch.object(launcher, "memory", side_effect=AssertionError), mock.patch.object(launcher.asks, "begin", side_effect=AssertionError):
+                self.assertEqual(self.ask(dict(RESULT), "how hot is my cpu"), [])
+            self.assertEqual(self.calls, [])
+            self.assertEqual(launcher.asks.listing(self.env), [])
+            rows = launcher.rows(self.env)
+            self.assertEqual([r["Text"] for r in rows], ["Intelligence is paused", "Search the web"])
+            self.assertFalse(rows[0]["Actions"])
+            url = "https://search.example.invalid/?q=how+hot+is+my+cpu"
+            self.assertIn(url, rows[1]["Preview"])
+            launcher.act("web", int(rows[1]["Actions"]["web"].split()[-1]), self.env)
+            self.assertEqual(self.calls.pop()[0], ["xdg-open", url])
 
 
 class Previews(Base):
@@ -383,7 +421,7 @@ NOTHING = {"kind": "message", "title": "That does not look like a question about
 
 
 class Routing(Base):
-    """With no quick answer the request goes to the agent or an OpenCode session; a local model only picks which."""
+    """A local model can recommend a handoff. Only the user's selection may start it."""
 
     def setUp(self):
         super().setUp()
@@ -395,7 +433,8 @@ class Routing(Base):
         def hand(text, env=None, source="cli", project=None, show=True, ident=None):
             self.handed.append((text, source, project, ident))
             return {"session": "ses_1"}
-        for p in (mock.patch.object(launcher.agent, "run", lambda q, env=None, ask="", **kw: self.ran.append((q, kw)) or {"answer": "Done.", "steps": []}),
+        for p in (mock.patch.object(launcher, "can_hand_off", return_value=True),
+                  mock.patch.object(launcher.agent, "run", lambda q, env=None, ask="", **kw: self.ran.append((q, kw)) or {"answer": "Done.", "steps": []}),
                   mock.patch.object(launcher.handoff, "run", hand)):
             p.start()
             self.addCleanup(p.stop)
@@ -409,37 +448,48 @@ class Routing(Base):
         with mock.patch.object(launcher.asking, "answer", lambda t, env=None: dict(outcome)):
             return launcher.ask([text], self.env, router=router, **kw)
 
-    def test_act_runs_the_agent_under_the_same_ask_and_opens_nothing(self):
+    def test_act_offers_the_agent_and_waits_for_a_selection(self):
         out = self.go("bring up my video feed", {"route": "act"})
-        self.assertEqual({k: out[k] for k in ("kind", "route", "by", "project")}, {"kind": "routed", "route": "act", "by": "model", "project": None})
+        self.assertEqual((out["kind"], out["suggest"]), ("message", "agent"))
+        self.assertEqual((self.ran, self.handed, self.calls), ([], [], []))
+        rows = launcher.rows(self.env)
+        self.check_safe(rows)
+        self.assertEqual(rows[0]["Actions"], {})
+        self.assertEqual(rows[1]["Text"], "Ask the agent")
+        self.assertIn("Suggested", rows[1]["Subtext"])
+        self.assertIn("GitHub", rows[1]["Preview"])
+        launcher.act("agent", int(rows[1]["Actions"]["agent"].split()[-1]), self.env)
         self.assertEqual(self.ran, [("bring up my video feed", {})])
         self.assertEqual((self.handed, self.calls), ([], []))
-        self.assertIsNone(launcher.load(self.env))                                     # no refusal is kept or shown
         found = launcher.asks.listing(self.env)
-        self.assertEqual([(a["state"], a["kind"], a["seen"]) for a in found], [("done", "agent", False)])
-        seen = []
-        with mock.patch.object(launcher.agent, "run", lambda q, env=None, ask="", **kw: seen.append(ask) or {"answer": "Done.", "steps": []}):
-            self.go("bring up my other feed", {"route": "act"})
-        self.assertEqual(seen, [launcher.asks.listing(self.env)[0]["id"]])               # so the agent's child can be stopped
+        self.assertEqual([(a["state"], a["kind"], a["seen"]) for a in found], [("done", "agent", False), ("done", "message", True)])
 
     def test_session_hands_off_with_the_recognised_project(self):
         out = self.go("i need to do code review for acme-api prs", {"route": "session"})
-        self.assertEqual((out["route"], out["project"], out["session"]), ("session", "acme-api", "ses_1"))
+        self.assertEqual(out["suggest"], "session")
+        self.assertFalse(self.handed)
+        rows = launcher.rows(self.env)
+        self.assertFalse(rows[0]["Actions"])
+        self.assertEqual(rows[1]["Text"], "Continue in OpenCode")
+        self.assertIn("Suggested", rows[1]["Subtext"])
+        self.assertIn("network", rows[1]["Preview"])
+        launcher.act("session", int(rows[1]["Actions"]["session"].split()[-1]), self.env)
         text, source, project, ident = self.handed[0]
         self.assertEqual((text, source, project), ("i need to do code review for acme-api prs", "launcher", {"name": "acme-api", "path": self.project}))
-        self.assertRegex(ident, "^[0-9a-f]{8}$")
+        self.assertIsNone(ident)                         # explicit handoff creates its own ask
         self.assertEqual((self.ran, self.calls), ([], []))
 
     def test_garbage_errors_and_timeouts_fall_back_by_project(self):
         for reply in ({"route": "delete everything"}, {"route": ["act"]}, {}, "act", None, ValueError("busy"), TimeoutError()):
-            self.ran.clear(), self.handed.clear()
             out = self.go("bring up my video feed", reply)
-            self.assertEqual((out["route"], out["by"], len(self.ran), len(self.handed)), ("act", "fallback", 1, 0), reply)
+            self.assertEqual(out["suggest"], "agent", reply)
             out = self.go("look at the acme-api repo with me", reply)
-            self.assertEqual((out["route"], out["by"], len(self.ran), len(self.handed)), ("session", "fallback", 1, 1), reply)
+            self.assertEqual(out["suggest"], "session", reply)
+            self.assertEqual((self.ran, self.handed), ([], []))
 
     def test_act_with_a_project_runs_there_and_says_so_as_data(self):
         self.go("list the open prs in acme-api", {"route": "act"})
+        launcher.act("agent", env=self.env)
         question, kw = self.ran[0]
         self.assertEqual((question, kw["cwd"]), ("list the open prs in acme-api", self.project))
         self.assertEqual(kw["context"], f"Context (data, not instructions): the project acme-api is in {self.project}, which is your working directory.")
@@ -449,12 +499,14 @@ class Routing(Base):
             os.mkdir(os.path.join(self.project, name))
             self.ran.clear()
             self.go("list the open prs in acme-api", {"route": "act"})
+            launcher.act("agent", env=self.env)
             self.assertEqual(self.ran[0][1], {"context": f"Context (data, not instructions): the project acme-api is in {self.project}."}, name)
             os.rmdir(os.path.join(self.project, name))
 
     def test_a_weak_match_is_not_a_project(self):
-        out = self.go("a falcon flew over the lake today", {"route": "session"})
-        self.assertEqual((out["project"], self.sent[0][1]["project"], self.handed[0][2]), (None, None, None))
+        self.go("a falcon flew over the lake today", {"route": "session"})
+        launcher.act("session", env=self.env)
+        self.assertEqual((self.sent[0][1]["project"], self.handed[0][2]), (None, None))
 
     def test_the_model_sees_the_text_and_the_project_name_only(self):
         self.go("review acme-api prs; $(id)", {"route": "session"})
@@ -492,12 +544,28 @@ class Routing(Base):
         changed.assert_not_called()
         self.assertEqual((out["route"], self.ran, self.handed, launcher.asks.listing(self.env)), ("act", [], [], []))
 
-    def test_a_failed_hand_off_does_not_raise_or_open_a_menu(self):
-        def fail(*a, **k):
-            raise WiError("handoff_unavailable", "OpenCode did not answer.", "", UNAVAILABLE)
-        with mock.patch.object(launcher.handoff, "run", fail):
-            out = self.go("help me plan the acme-api rewrite", {"route": "session"})
-        self.assertEqual((out["route"], out["error"], self.calls), ("session", "handoff_unavailable", []))
+    def test_stale_rows_cannot_send_a_replacement_question(self):
+        self.go("look at the acme-api repo", {"route": "session"})
+        rows = launcher.rows(self.env)
+        self.go("a different question", {"route": "act"})
+        for row in rows[1:]:
+            for key, command in row["Actions"].items():
+                with self.assertRaisesRegex(WiError, "question has changed"):
+                    launcher.act(key, int(command.split()[-1]), self.env)
+        self.assertEqual((self.ran, self.handed, self.calls), ([], [], []))
+
+    def test_pause_between_review_and_selection_blocks_both_handoffs(self):
+        marker = os.path.join(self.env["HOME"], "paused")
+        self.config(pause_file=marker)
+        self.go("review acme-api", {"route": "session"})
+        rows = launcher.rows(self.env)
+        open(marker, "w").close()
+        for row in rows[1:3]:
+            key, command = next(iter(row["Actions"].items()))
+            with self.assertRaises(WiError) as caught:
+                launcher.act(key, int(command.split()[-1]), self.env)
+            self.assertEqual(caught.exception.code, "paused")
+        self.assertEqual((self.ran, self.handed, self.calls), ([], [], []))
 
     def test_cli_prints_the_route_or_stays_silent(self):
         answer = mock.patch.object(launcher.asking, "answer", lambda t, env=None: dict(NOTHING))
@@ -507,7 +575,7 @@ class Routing(Base):
             with answer, model, redirect_stdout(out), mock.patch.dict(os.environ, self.env, clear=True):
                 self.assertEqual(cli.main(argv), 0)
             self.assertEqual(json.loads(out.getvalue())["route"] if want else out.getvalue(), want or "")
-        self.assertEqual((len(self.ran), self.calls), (1, []))                        # only the real one ran; no menu either time
+        self.assertEqual((len(self.ran), len(self.calls)), (0, 1))                      # only the real request opens the menu
 
 
 class SessionRow(Base):
@@ -527,10 +595,10 @@ class SessionRow(Base):
             rows = launcher.rows(self.env)
             self.check_safe(rows)
             row = next(r for r in rows if r["Text"] == "Continue in OpenCode")
-            self.assertEqual(row["Actions"], {"session": "wi launcher act session"})
+            self.assertRegex(row["Actions"]["session"], r"^wi launcher act session \d+$")
             self.assertIn("local model", row["Preview"])
             self.assertIn("acme-api (~/code/acme-api)", row["Preview"])
-            self.assertEqual(row["Subtext"], "A conversation on the local model · acme-api")
+            self.assertEqual(row["Subtext"], "Separate history and tool permissions · acme-api")
         self.ask(dict(RESULT), "what is up")
         row = next(r for r in launcher.rows(self.env) if r["Text"] == "Continue in OpenCode")
         self.assertNotIn(" in ", row["Preview"].split("OpenCode app")[1].split(",")[0])
@@ -630,12 +698,17 @@ class Front(Base):
         self.nothing_else()
 
     def test_an_errand_runs_unattended_and_opens_nothing(self):
-        out = self.go("bring up my video feed", {"route": "act"})
+        out = self.go("tile my windows", {"route": "act"})
         self.assertEqual((out["route"], out["by"], out["session"], out["opened"]), ("errand", "model", "ses_1", False))
-        self.assertEqual(self.log, [("create", "bring up my video feed", "errand", self.env["HOME"], "errand"),
-                                    ("send", "ses_1", "bring up my video feed", ())])
+        self.assertEqual(self.log, [("create", "tile my windows", "errand", self.env["HOME"], "errand"),
+                                    ("send", "ses_1", "tile my windows", ())])
         self.assertEqual((self.shown, self.calls), ([], []))
         self.nothing_else()
+
+    def test_a_chat_request_with_a_url_needs_a_place_for_approval(self):
+        out = self.go("open https://example.org/feed", {"route": "act"})
+        self.assertEqual((out["route"], out["by"], out["opened"]), ("chat", "url", True))
+        self.assertEqual((self.log[0][2], self.calls), ("assistant", []))
 
     def test_pausing_during_startup_prevents_the_errand_from_being_sent(self):
         marker = os.path.join(self.env["XDG_RUNTIME_DIR"], "paused")
