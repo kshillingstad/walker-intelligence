@@ -123,13 +123,30 @@ def selftest(app, win, backend, shot):
         check(not calls("reply"), "an approval shortcut cannot answer a hidden card")
         win.preview.zoom.emit("clicked")
         check(win.preview.scroll.get_visible() and win.preview.zoom.get_label() == "Fit", "1:1 can scroll an image larger than the window")
+        clipboard = win.entry.get_clipboard()
+
+        def has_png():
+            # A GTK-only texture can paste inside WI while other apps see an empty clipboard.
+            return list(clipboard.get_formats().get_mime_types()) == ["image/png"]
+
         win.preview.copy.emit("clicked")
-        check(win.preview.status.get_text() == "Image copied", "Ctrl+C and Copy image use the same original pixels")
+        yield lambda: has_png() and win.preview.status.get_text() == "Image copied", "Copy image offers PNG to desktop apps"
+        win.copy("before shortcut")
+        win.key(None, Gdk.KEY_c, 0, Gdk.ModifierType.CONTROL_MASK)
+        yield has_png, "Ctrl+C replaces text with the same image format"
         win.key(None, Gdk.KEY_Escape, 0, 0)
         check(not win.preview.picture and win.preview.fit.get_paintable() is None and win.preview.actual.get_paintable() is None
               and win.over.get_child().get_sensitive(), "Escape releases both full-size views and returns to the chat")
+        win.entry.emit("paste-clipboard")
+        yield lambda: win.chips and not win.pasting, "the copied PNG pastes after the preview closes"
+        check(model.picture_size(win.chips[0]["path"]) == (240, 160), "the pasted image keeps its original dimensions")
+        win.unattach(win.chips[0])
         picture.copy_button.emit("clicked")
-        yield lambda: win.copy_notice.get_text() == "Image copied", "Copy image on the inline card"
+        win.copy("newer text")
+        yield lambda: win.image_clipboard.pending is None, "a superseded image copy finishes"
+        check(not has_png() and win.copied == "newer text", "a pending image cannot overwrite a newer copy")
+        picture.copy_button.emit("clicked")
+        yield lambda: has_png() and win.copy_notice.get_text() == "Image copied", "Copy image on the inline card"
         from panel import pictures
         selected, launched = [], []
 
@@ -249,7 +266,6 @@ def selftest(app, win, backend, shot):
         yield lambda: win.voice == "idle" and win.text() == "what is on workspace two", "spoken words land in the entry, unsent"
         check(len(calls("send")) == 2, "voice sends nothing by itself")
         win.buffer.set_text("")
-        clipboard = win.entry.get_clipboard()
         clipboard.set_content(Gdk.ContentProvider.new_for_value("Describe this"))
         win.entry.emit("paste-clipboard")
         yield lambda: win.text() == "Describe this", "the composer still pastes ordinary text"

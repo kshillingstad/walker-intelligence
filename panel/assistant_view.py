@@ -337,12 +337,7 @@ class Picture:
         self.win.work(lambda: pictures.open_external(self.item, browser), done)
 
     def copy_image(self):
-        def done(texture, error):
-            if error:
-                self.win.say(error.message)
-            else:
-                self.win.copy_image(texture)
-        self.win.work(lambda: pictures.original(self.item), done)
+        self.win.copy_image(self.item)
 
     def update(self, item):
         self.item = item
@@ -882,6 +877,7 @@ class Window:
         self.copy_notice = Gtk.Label(halign=Gtk.Align.CENTER, valign=Gtk.Align.START, css_classes=["copy-notice"],
                                      can_target=False, visible=False)
         self.copy_timeout = None
+        self.image_clipboard = pictures.ImageClipboard(self.win)
         chat.add_overlay(self.copy_notice)
         self.pages.add_named(chat, "chat")
         pane.append(self.pages)
@@ -1200,14 +1196,29 @@ class Window:
         from panel import privacy_controls
         privacy_controls.show(self)
 
-    def copy_image(self, texture):
-        return self.copy(texture, "Image copied")
+    def copy_image(self, source):
+        def done(error):
+            if self.closed:
+                return
+            if self.preview.fit.get_paintable() is source:
+                self.preview.status.set_text(error or "Image copied")
+            elif error:
+                self.say(error)
+            if not error:
+                self.copied = ""
+                self.show_copy_notice("Image copied")
+
+        self.image_clipboard.copy(source, done)
 
     def copy(self, text, notice="Copied"):
         if not self.win.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(text)):
             self.say("Could not copy to the clipboard.")
             return False
-        self.copied = text if isinstance(text, str) else ""
+        self.copied = text
+        self.show_copy_notice(notice)
+        return True
+
+    def show_copy_notice(self, notice):
         self.copy_notice.set_text(notice)
         self.copy_notice.set_visible(True)
         if self.copy_timeout:
@@ -1219,7 +1230,6 @@ class Window:
             return False
 
         self.copy_timeout = GLib.timeout_add(1400, hide)
-        return True
 
     def picture(self, path, done):
         """`done(texture or None, reason)`: at once for a picture read before, else when a worker has decoded it."""

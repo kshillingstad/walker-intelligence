@@ -57,8 +57,10 @@ keeps its current colors.
 - **Pictures** open in the chat when you click the preview. Use **1:1** to
   scroll at actual size, **Fit** to see the whole image and **F11** to switch
   fullscreen. **Escape** returns to your draft. A preview blocks chat and
-  approval shortcuts. **Copy image** and **Ctrl+C** in the preview copy
-  full-size pixels to the desktop clipboard.
+  approval shortcuts. **Copy image** on the card or in the preview puts a
+  full-resolution PNG on the desktop clipboard. **Ctrl+C** does the same in
+  the preview. You can close the preview and paste into any app that accepts
+  images. Your clipboard manager may keep a copy.
 - **Open in browser** hands one local image to the desktop's HTML application.
   It needs no automation or web connection. The browser may keep history.
   In the image's **⋯** menu, **Open in image viewer** uses the desktop image

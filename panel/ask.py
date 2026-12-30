@@ -12,7 +12,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, Gtk
 
-from panel import ask_text
+from panel import ask_text, pictures
 from panel.review import STYLE, button, column, label
 from wi import ask, config, image
 
@@ -107,6 +107,7 @@ class Panel:
         self.images = FakeImage if env.get("WI_ASK_FAKE_IMAGE") else image
         self.size = "square"
         self.win = Gtk.ApplicationWindow(application=app, title="Ask", default_width=720, default_height=560)
+        self.image_clipboard = pictures.ImageClipboard(self.win)
         self.win.add_css_class("brief")
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
         css = Gtk.CssProvider()
@@ -485,12 +486,15 @@ class Panel:
         self.content.append(row)
 
     def copy_image(self):
-        path = self.last_image["path"]
-        try:
-            self.win.get_clipboard().set_content(Gdk.ContentProvider.new_for_value(Gdk.Texture.new_from_filename(path)))
-            self.copied = "image " + path
-        except (GLib.Error, TypeError):
-            self.copy(path)
+        item = self.last_image
+
+        def done(error):
+            if not error:
+                self.copied = "image " + item["path"]
+            if not self.busy and self.last_image is item and "copy-image" in self.w:
+                self.top(label(error or "Image copied", "subtle"))
+
+        self.image_clipboard.copy(item, done)
 
     def open_folder(self, path):
         try:
@@ -544,7 +548,7 @@ def selftest(app, panel, steps):
             return None
         if name in ("copy", "copy-image", "copy-answer", "copy-steps"):
             widget(name).emit("clicked")
-            return f"clipboard {panel.copied}, formats {panel.win.get_clipboard().get_formats().to_string()}"
+            return None if name == "copy-image" else clipboard_report()
         if name == "again":
             widget("again").emit("clicked")
             return None
@@ -563,7 +567,7 @@ def selftest(app, panel, steps):
         state["ticks"] += 1
         if state["ticks"] > 2400:
             return fail("timed out")
-        if panel.busy:
+        if panel.busy or panel.image_clipboard.pending:
             return True
         if state.get("after"):
             print(f"{state['after']} -> {settled(state.pop('after'))}", flush=True)
@@ -582,7 +586,12 @@ def selftest(app, panel, steps):
             print(f"{name} -> {line}", flush=True)
         return True
 
+    def clipboard_report():
+        return f"clipboard {panel.copied}, formats {panel.win.get_clipboard().get_formats().to_string()}"
+
     def settled(name):
+        if name == "copy-image":
+            return clipboard_report()
         if name == "run":
             status, output = panel.last_run
             return f"exit {status}, {len(output.splitlines())} lines of output, first {output.splitlines()[:1]}"

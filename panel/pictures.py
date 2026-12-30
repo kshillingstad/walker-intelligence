@@ -1,6 +1,7 @@
 """Local, user-initiated picture actions. No web automation, HTTP server or assistant tools."""
 import os
 from pathlib import Path
+from threading import Thread
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
@@ -19,6 +20,50 @@ def original(item):
         except GLib.Error:
             continue
     raise WiError("not_found", "The original image is missing or unreadable.")
+
+
+class ImageClipboard:
+    """Offer only PNG pixels. A concrete GdkMemoryTexture can stay local to GTK,
+    and some clipboard managers treat the generic texture's text/ico as text.
+    """
+
+    def __init__(self, window):
+        self.clipboard = window.get_clipboard()
+        self.pending = self.source = None
+
+    def copy(self, source, done):
+        """Copy a loaded preview texture or read an inline picture's original on demand."""
+        if self.source is source and self.pending and not self.pending.is_cancelled():
+            return  # Key repeat should not start another full-resolution encode.
+        # Compression can take a while. Never replace a newer copy, even one from another app.
+        self.source = source
+        job = self.pending = Gio.Cancellable()
+        changed = self.clipboard.connect("changed", lambda _: job.cancel())
+
+        def publish(png, error):
+            self.clipboard.disconnect(changed)
+            if job is not self.pending:
+                return
+            self.pending = self.source = None
+            if job.is_cancelled():
+                return done("Clipboard changed. Copy the image again.")
+            if error:
+                return done(error)
+            provider = Gdk.ContentProvider.new_for_bytes("image/png", png)
+            done("" if self.clipboard.set_content(provider) else "Could not copy the image.")
+
+        def encode():
+            try:
+                texture = source if isinstance(source, Gdk.Texture) else original(source)
+                png = texture.save_to_png_bytes()
+            except WiError as error:
+                GLib.idle_add(publish, None, error.message)
+            except (GLib.Error, TypeError, ValueError):
+                GLib.idle_add(publish, None, "Could not copy the image.")
+            else:
+                GLib.idle_add(publish, png, "")
+
+        Thread(target=encode, daemon=True).start()
 
 
 def open_external(item, browser, lookup=Gio.AppInfo.get_default_for_type):
@@ -113,7 +158,8 @@ class Preview:
 
     def copy_image(self):
         if texture := self.fit.get_paintable():
-            self.status.set_text("Image copied" if self.win.copy_image(texture) else "Copy failed")
+            self.status.set_text("Copying image…")
+            self.win.copy_image(texture)
 
     def close(self):
         if not self.picture:

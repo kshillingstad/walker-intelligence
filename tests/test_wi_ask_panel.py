@@ -126,6 +126,36 @@ class Panel(unittest.TestCase):
         self.assertIn("No image preset", empty.report)
         self.assertFalse(empty.busy)
 
+    def test_copy_image_offers_png_and_never_falls_back_to_the_path(self):
+        panel = self.panel({})
+        path = Path(self.home) / "picture.png"
+        self.ask.png(path)
+        panel.render_image({"path": str(path), "preset": "fast", "width": 256, "height": 256,
+                            "seconds": 1, "seed": 42, "prompt": "test"})
+        clipboard = panel.image_clipboard.clipboard = mock.Mock()
+
+        def click():
+            panel.w["copy-image"].emit("clicked")
+            deadline = time.monotonic() + 5
+            while panel.image_clipboard.pending and time.monotonic() < deadline:
+                self.ask.GLib.MainContext.default().iteration(False)
+                time.sleep(0.01)
+            self.assertIsNone(panel.image_clipboard.pending)
+
+        with mock.patch.object(panel, "copy") as copy_text:
+            click()
+            provider = clipboard.set_content.call_args.args[0]
+            self.assertEqual(list(provider.ref_formats().get_mime_types()), ["image/png"])
+            self.assertEqual(panel.status.get_text(), "Image copied")
+            clipboard.set_content.return_value = False
+            click()
+            self.assertIn("Could not copy", panel.status.get_text())
+            path.unlink()
+            click()
+            self.assertIn("missing", panel.status.get_text())
+            self.assertEqual(clipboard.set_content.call_count, 2)
+            copy_text.assert_not_called()
+
     def test_comfyui_keeps_both_models(self):
         panel = self.panel({})
         self.assertEqual(panel.presets, ["fast", "quality"])
