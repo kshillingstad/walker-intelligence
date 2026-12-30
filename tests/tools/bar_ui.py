@@ -20,11 +20,27 @@ SAMPLE = {
 IDLE = dict(SAMPLE, active=[], waiting=0, running=0, windows=0)
 
 
-def settle():
-    end = time.monotonic() + 0.2
-    while time.monotonic() < end:
-        GLib.MainContext.default().iteration(False)
-        time.sleep(.002)
+def settle(widget):
+    # GTK ticks precede layout. Wait for a mapped, nonzero allocation to
+    # survive a full frame, including the resize queued by a layout change.
+    previous = None
+    ready = False
+
+    def tick(widget, clock):
+        nonlocal previous, ready
+        size = widget.get_width(), widget.get_height()
+        ready = widget.get_mapped() and min(size) > 0 and size == previous
+        previous = size
+        return not ready
+
+    callback = widget.add_tick_callback(tick)
+    end = time.monotonic() + 5
+    while not ready and time.monotonic() < end:
+        if not GLib.MainContext.default().iteration(False):
+            time.sleep(.002)
+    if not ready:
+        widget.remove_tick_callback(callback)
+        raise AssertionError(f"{type(widget).__name__} layout timed out: mapped={widget.get_mapped()}, size={previous}")
 
 
 def picture(widget, name):
@@ -43,7 +59,7 @@ def main():
     win = Gtk.Window(decorated=False, resizable=False, child=ui.strip, css_classes=["wi-bar"])
     ui.update(SAMPLE, PROCESSES)
     win.present()
-    settle()
+    settle(win)
     print("Activity", win.get_width(), win.get_height())
     assert 0 < win.get_height() <= 56
     picture(win, "tasks")
@@ -53,7 +69,7 @@ def main():
     ui.tasks.get_last_child().emit("clicked")
     assert actions == [("workspace", None), ("activity", None), ("session", "ses_1"), ("session", "ses_2")]
     ui.processes.button.popup()
-    settle()
+    settle(ui.processes.popover)
     assert ui.processes.popover.get_visible()
     picture(ui.processes.popover, "processes")
     ui.update(SAMPLE, PROCESSES[:1])
@@ -61,7 +77,7 @@ def main():
     assert ui.processes.popover.get_visible()
     ui.processes.button.popdown()
     ui.update(IDLE, [])
-    settle()
+    settle(win)
     assert not ui.tasks.get_first_child() and not ui.processes.rows
     print("Idle", win.get_width(), win.get_height())
     picture(win, "idle")
@@ -70,7 +86,7 @@ def main():
     for width in (1440, 1000, 760, 480, 320):
         ui.width = width
         ui.update(heavy, PROCESSES)
-        settle()
+        settle(win)
         print("Narrow", width, win.get_width(), win.get_height())
         assert win.get_width() < width and win.get_height() <= 56
         if width == 760:
@@ -81,7 +97,7 @@ def main():
     win = Gtk.Window(decorated=False, resizable=False, child=rail.strip, css_classes=["wi-bar"])
     rail.update(SAMPLE, PROCESSES)
     win.present()
-    settle()
+    settle(win)
     print("Right rail", win.get_width(), win.get_height())
     assert win.get_width() == 58 and 430 <= win.get_height() <= 460
     height = win.get_height()
@@ -99,14 +115,14 @@ def main():
     rail.tasks.get_last_child().emit("clicked")
     assert actions == [("workspace", None), ("activity", None), ("session", "ses_1"), ("session", "ses_2")]
     rail.update(dict(heavy, windows=100), PROCESSES)
-    settle()
+    settle(win)
     assert win.get_width() == 58 and win.get_height() == height
     assert captions(rail.strip)[0] == "Back"
     rail.tasks.get_first_child().get_next_sibling().emit("clicked")
     rail.tasks.get_last_child().emit("clicked")
     assert actions[-2:] == [("activity", None), ("activity", None)]
     rail.update(IDLE, [])
-    settle()
+    settle(win)
     assert win.get_width() == 58 and win.get_height() == height
     assert captions(rail.strip) == ["Desk", "Activity", "Review", "Running", "Stats"]
     assert not rail.tasks.get_first_child().get_next_sibling().get_sensitive()
@@ -115,7 +131,7 @@ def main():
     # A change in logical resolution or scale switches layouts in place.
     rail.width = 1920
     rail.update(SAMPLE, PROCESSES)
-    settle()
+    settle(win)
     print("Full rows", win.get_width(), win.get_height())
     assert win.get_width() == 220 and win.get_height() < 300
     assert not captions(rail.strip)
@@ -123,12 +139,12 @@ def main():
     rail.tasks.get_first_child().get_next_sibling().emit("clicked")
     assert actions[-1] == ("session", "ses_1")
     rail.update(heavy, PROCESSES)
-    settle()
+    settle(win)
     assert win.get_width() == 220
     picture(win, "rows-long")
     rail.width = 1280
     rail.update(SAMPLE, PROCESSES)
-    settle()
+    settle(win)
     assert win.get_width() == 58
     win.destroy()
 
