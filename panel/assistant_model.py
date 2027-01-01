@@ -32,7 +32,7 @@ PROMPT_LIMIT, REF_BYTES = 6000, 32 * 1024 * 1024         # wi.image's own limits
 DOC_BYTES, INLINE_CHARS, DOC_FILES, SNIFF = 200 * 1024 * 1024, 12_000, 8, 65536       # a document: its size, what is sent inline, how many, what is read to tell its type
 HINT = "Ask about this computer, attach a file or make an image."
 ASK, DESCRIBE = "Ask anything", "Describe the picture to generate on this device"
-USAGE_TEXT = """usage: wi-assistant [--session ID | --new | --image TEXT | --toggle | --quit] [--listen] [--snapshot PATH]
+USAGE_TEXT = """usage: wi-assistant [--session ID | --new | --image TEXT | --toggle | --quit | --hidden] [--listen] [--snapshot PATH]
 
 The assistant window. A second call is handed to the window that is already open.
 In the window Ctrl+/ lists the keys and F1 shows what the assistant can do.
@@ -42,6 +42,7 @@ In the window Ctrl+/ lists the keys and F1 shows what the assistant can do.
   --toggle         show the window; hide it when it is the focused window (for one hotkey)
   --listen         also start listening: the words land in the input, never sent by themselves
   --quit           close the window (for switching Intelligence off)
+  --hidden         start the window without showing it, and the engine (for a login preload)
   --snapshot PATH  save a picture of the window itself (not the screen) as a PNG
   --version"""
 
@@ -1684,7 +1685,7 @@ def capability_page(caps, mode, review=False):
 # ---- the command line and the single window
 
 def parse_args(argv):
-    """{"action": show | new | toggle | quit | version | help, "session", "snapshot", "image", "listen"}; ValueError names what is wrong."""
+    """{"action": show | new | toggle | quit | hidden | version | help, "session", "snapshot", "image", "listen"}; ValueError names what is wrong."""
     out, at, argv = {"action": "show", "session": None, "snapshot": None, "image": None, "listen": False}, 0, list(argv)
     while at < len(argv):
         arg = argv[at]
@@ -1710,6 +1711,10 @@ def parse_args(argv):
                 out["snapshot"] = value
         elif arg == "--listen":
             out["listen"] = True
+        elif arg == "--hidden":
+            if len(argv) != 1:
+                raise ValueError("--hidden goes alone.")
+            out["action"] = "hidden"
         elif arg in ("--new", "--toggle", "--quit", "--version", "--help"):
             if out["action"] != "show":
                 raise ValueError("Give one of --new, --toggle and --quit.")
@@ -1725,14 +1730,16 @@ def parse_args(argv):
 
 
 def steps_for(opts, visible=False, active=False):
-    """What the one window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot, quit.
+    """What the one window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot,
+    quit, preload.
 
     `raise` is for a window that is shown but not focused: it is mapped again so the compositor brings it here. `listen`
-    starts the window's own recording, as the mic button does; a toggle that hides does not listen, and with `listen`
-    its hide first stops a recording of the window's own (Window.do), so one hotkey starts and ends it."""
+    starts the window's own recording, as the mic button does; a toggle that hides does not listen, and its hide first
+    ends a recording of the window's own (Window.do): with `listen` that is all it does, so one hotkey starts and ends
+    it. `preload` builds the window unseen and has the engine ready (App runs it only for the first call)."""
     action = opts["action"]
-    if action == "quit":
-        return ["quit"]
+    if action in ("quit", "hidden"):
+        return ["quit" if action == "quit" else "preload"]
     if action == "toggle":
         steps = ["hide"] if visible and active else ["raise"] if visible else ["present"]
     else:

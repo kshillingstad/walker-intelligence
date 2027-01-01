@@ -147,6 +147,7 @@ option is null and the config key keeps its default.
 |---|---|---|---|---|
 | `assistant.enable` | boolean | `false` | `chat_open` | Install `wi-assistant`; with `terminal.enable`, `wi chat` and the launcher open it. |
 | `assistant.package` | package | from this flake |  | The `wi-assistant` package. |
+| `assistant.preload` | boolean | `false` |  | Needs `assistant.enable`. Starts the window hidden with the graphical session (the `wi-assistant` user service runs `wi-assistant --hidden`, with the engine), so the first press after login is instant. Costs an idle window process and a running engine from login. The compositor must export its environment, `PATH` included, to systemd. [More](ASSISTANT.md#the-assistant-window). |
 
 ### The launcher: `ask.launcher`
 

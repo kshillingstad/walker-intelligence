@@ -1,6 +1,7 @@
 """Drive the GTK window with the demo backend. Run with WI_ASSISTANT_SELFTEST=1 or hidden."""
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
@@ -1174,6 +1175,29 @@ def selftest(app, win, backend, shot):
         check(backend.heard.count("cancel") == cancels and win.voice == "idle", "Escape while it starts asks nothing yet: it may be someone else's")
         yield lambda: backend.heard.count("cancel") == cancels + 1 and backend.recording is None, "and cancels it once the reply shows it is the window's"
         check(win.voice == "idle" and not win.meter.get_visible() and win.begun is None and backend.named, "by its id; the mic is back at rest")
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens once more"
+        win.do("hide", toggle)
+        check(win.voice == "transcribing" and not win.win.get_visible(), "a plain --toggle that hides ends the window's own recording first")
+        yield lambda: win.voice == "idle" and win.text() == words, "its words land in the input of the hidden window"
+        check(backend.heard[-1] == "stop" and backend.recording is None and len(calls("send")) == sent, "and nothing is sent")
+        win.buffer.set_text("")
+        if not app.hidden:
+            win.do("present", {})
+        win.speak()
+        win.do("hide", toggle)
+        check(win.voice == "idle" and not win.win.get_visible() and backend.heard[-1] == "start", "a plain --toggle while it starts hides and gives it up")
+        yield lambda: win.begun is None and backend.recording is None and backend.heard[-1] == "cancel", "the hidden window never keeps it running"
+        if not app.hidden:
+            win.do("present", {})
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens yet again"
+        stops = backend.heard.count("stop")
+        backend.recording = {"since": None, "mode": "type", "id": "0badc0de"}      # it ended elsewhere, and a key's runs now
+        yield lambda: win.voice == "idle" and "Another one" in win.note.get_text(), "a status naming another recording ends the window's"
+        check(backend.heard.count("stop") == stops and backend.heard[-1] == "start" and backend.recording["id"] == "0badc0de",
+              "and that one is neither stopped nor cancelled")
+        backend.recording = None
         backend.elsewhere = "type"
         alt_s()
         win.key(None, Gdk.KEY_Escape, 0, 0)
@@ -1203,10 +1227,11 @@ def selftest(app, win, backend, shot):
 
         full, asked = [False], []                             # the compositor's part: no window is ever full screen here
         win.full = lambda: full[0]
-        win.win.present, win.win.fullscreen, win.win.unfullscreen = (lambda: None), (lambda: asked.append("full")), (lambda: asked.append("leave"))
+        win.win.present = lambda: asked.append("present") or app.hidden or Gtk.Window.present(win.win)
+        win.win.fullscreen, win.win.unfullscreen = (lambda: asked.append("full")), (lambda: asked.append("leave"))
         backend.focus = True
         win.do("present", {})
-        yield lambda: win.focus["focus"] and asked == ["full"], "focus mode shows the window full screen"
+        yield lambda: win.focus["focus"] and asked == ["present", "full"], "focus mode shows the window full screen"
         full[0] = True
         win.search.set_text("zz")
         win.searched()
@@ -1241,6 +1266,31 @@ def selftest(app, win, backend, shot):
         check(not win.win.has_css_class("working"), "and the light goes out when it ends")
         win.key(None, Gdk.KEY_Escape, 0, 0)
         check(not win.win.get_visible() and "leave" not in asked, "Escape hides a focus-mode window at once")
+        # A login preload (--hidden, the first call only): built unseen, it starts the engine and reads focus mode.
+        backend.up, full[0], win.focus = False, False, {"focus": False, "stop_on_pause": 0.0}
+        backend.client.queue.put({"type": "down"})
+        yield lambda: win.state == "down" and win.client is None and not win.connecting, "the engine has stopped"
+        asked.clear()
+        starts = backend.heard.count("start")
+        win.do("preload", model.parse_args(["--hidden"]))
+        yield lambda: win.state == "up" and win.client is backend.client and win.focus["focus"], "a preload starts the engine and reads focus mode"
+        check(backend.up and not asked and not win.win.get_visible() and win.voice == "idle" and backend.heard.count("start") == starts,
+              "without showing the window, going full screen or listening")
+        for step in model.steps_for(model.parse_args(["--toggle"]), win.win.get_visible(), win.win.is_active()):
+            win.do(step, model.parse_args(["--toggle"]))
+        check(asked == ["present", "full"], "the next press shows the preloaded window full screen at once")
+        full[0] = True
+        yield lambda: not win.sidebar.get_visible() and win.win.has_css_class("fullscreen"), "with the conversation list folded away"
+
+        class Handed:                                       # a later `wi-assistant --hidden`, as the session bus hands it over
+            def get_arguments(self):
+                return ["wi-assistant", "--hidden"]
+
+            def printerr_literal(self, text):
+                raise AssertionError(text)
+        client, shown = win.client, win.win.get_visible()
+        check(app.do_command_line(Handed()) == 0 and asked == ["present", "full"] and win.win.get_visible() == shown == (not app.hidden)
+              and win.client is client and not win.connecting, "--hidden handed to the running window changes nothing")
         full[0], backend.focus, backend.stop_on_pause = False, False, 0.0
         win.load_focus()
         yield lambda: not win.focus["focus"] and win.sidebar.get_visible() and not win.win.has_css_class("fullscreen"), "out of full screen the list comes back"
@@ -1377,7 +1427,7 @@ def selftest(app, win, backend, shot):
     def end(code, line):
         print(line, file=sys.stderr if code else sys.stdout, flush=True)
         app.code = code
-        win.shutdown()
+        os.kill(os.getpid(), signal.SIGTERM)                # as systemd stops the preload service: the window closes as Close does
         return False
 
     def tick():

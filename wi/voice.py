@@ -542,9 +542,10 @@ def _level(path, ident):
 
 
 def status(env=None):
-    """{"state": off | idle | starting | listening | transcribing, "mode", "seconds", "note"} for the bar, and while
-    listening "level" (0..1) and "quiet" (seconds since speech; 0 until speech is heard) when the audio is readable.
-    Never raises."""
+    """{"state": off | idle | starting | listening | transcribing, "mode", "seconds", "note"} for the bar, with "id" while
+    a recording is current (so a caller can tell whether it is the one it started; it only names the file in the private
+    runtime folder), and while listening "level" (0..1) and "quiet" (seconds since speech; 0 until speech is heard) when
+    the audio is readable. Never raises."""
     state = {"state": "idle", "mode": "", "seconds": 0, "note": ""}
     try:
         env = os.environ if env is None else env
@@ -553,7 +554,8 @@ def status(env=None):
         if not cfg["voice_enabled"] or config.paused(cfg):
             return {**state, "state": "off", "note": note_of(read(base)) if base else ""}
         if data := current(base):
-            state = {**state, "state": data["state"], "mode": data["mode"], "seconds": int(min(max(0, clock() - data["since"]), 86400))}
+            state = {**state, "state": data["state"], "mode": data["mode"], "seconds": int(min(max(0, clock() - data["since"]), 86400)),
+                     "id": data["id"]}
             if data["state"] == "listening":
                 state.update(_level(audio(base, data["id"]), data["id"]))
             return state

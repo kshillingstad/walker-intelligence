@@ -142,6 +142,16 @@ class FakeRecording(unittest.TestCase):
         self.assertEqual((fake.voice("cancel", old), fake.named, fake.recording["id"]), ({"state": "idle", "cancelled": False}, old, new))
         self.assertEqual((fake.voice("cancel", new), fake.recording), ({"state": "idle", "cancelled": True}, None))
 
+    def test_status_names_the_current_recording_as_wi_voice_does(self):
+        fake = self.fake
+        own = fake.voice("start")["id"]
+        self.assertEqual(fake.voice("status")["id"], own)
+        fake.voice("cancel", own)
+        self.assertNotIn("id", fake.voice("status"))
+        fake.elsewhere = "type"
+        theirs = fake.voice("start")["id"]
+        self.assertEqual((fake.voice("status")["id"], fake.voice("status")["mode"]), (theirs, "type"))
+
     def test_focus_settings_are_what_the_self_test_sets(self):
         self.assertEqual(self.fake.focus_settings(), {"focus": False, "stop_on_pause": 0.0})
         self.fake.focus, self.fake.stop_on_pause = True, 0.5

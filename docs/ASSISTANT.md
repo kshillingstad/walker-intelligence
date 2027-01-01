@@ -12,6 +12,7 @@ $ wi-assistant --new                 # a blank conversation
 $ wi-assistant --image "a red cube"  # a picture from these words in a new conversation (also --image=WORDS)
 $ wi-assistant --toggle              # for one hotkey: show it; hide it when it is the focused window
 $ wi-assistant --quit                # close it (for switching Intelligence off)
+$ wi-assistant --hidden              # start it without showing it, with the engine (for a login preload)
 ```
 
 The launcher and the talk key lead here: `wi launcher ask` starts a new conversation and shows it, unless a local model
@@ -30,6 +31,28 @@ workspace instead. The Wayland app id (the class in compositor rules) is
 bind = SUPER, I, exec, wi-assistant --toggle
 windowrule = match:class ^wi-assistant$, float on, center on, size 1080 740
 ```
+
+After the first showing the window comes back at once, since the program stays. The first press after login still
+starts Python and GTK and attaches to the engine, a second or two (more if the engine is not running).
+`wi-assistant --hidden` pays that at login instead: it builds the window without showing, focusing or mapping it, starts the engine
+if it is not running and reads the focus settings, and never listens. The next `wi-assistant`, `--toggle` or `--listen`
+is handed to it and shows the window at once (full screen in focus mode). `--hidden` goes alone, and handed to a window
+that is already running it does nothing: it never shows or hides it. With Home Manager, `assistant.preload = true` runs
+it as the `wi-assistant` systemd user service with the graphical session
+([configuration](CONFIGURATION.md#the-assistant-window-assistant)). It costs an idle window process and a running
+engine from login. As with any graphical user service, the compositor must export its environment to systemd first,
+and here that includes `PATH`: an engine the window starts runs opencode from it and gives its tools the same `PATH`,
+shared with the keys and other clients. uwsm does, as does `dbus-update-activation-environment --systemd --all`
+(Home Manager's `wayland.windowManager.hyprland.systemd.variables = ["--all"]`) or
+`systemctl --user import-environment PATH WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE` in its startup. The service
+appends `~/.nix-profile/bin`, `/etc/profiles/per-user/$USER/bin` and `~/.local/bin` to the `PATH` it gets, so a Home
+Manager profile's opencode is found even where none is exported.
+Stopping the service (or logging out) closes the window as Close does, and only the window: the engine and other
+clients' recordings stay. A Home Manager switch leaves a running window alone; the new one runs from the next login, or
+the next press once the window is closed. Closing the window or `--quit` ends it for the session; the next press starts
+it the ordinary way. While Intelligence is paused the preload builds the window and starts no engine; `wi release`
+leaves the hidden window running, holding no model, and it never starts the engine again by itself
+([switching Intelligence off](DESKTOP.md)).
 
 The [window colors](CONFIGURATION.md#window-colors) follow the Home Manager palette.
 Run `wi-assistant --quit` and reopen it after a theme change. Hiding the window
@@ -163,7 +186,9 @@ bind = SUPER, I, exec, wi-assistant --toggle --listen
   stop-on-pause also works in the ordinary window, and focus mode without it waits for you to press the key again.
 - **One hotkey.** While the window's own recording listens, `--toggle --listen` stops it instead of hiding the window
   (the words land in the input), so the key that started it ends it; the next press hides the window. A press while it
-  is still starting does nothing, and a recording someone else started is left alone and the window hides.
+  is still starting does nothing, and a recording someone else started is left alone and the window hides. A hidden
+  window never keeps its own recording open: a plain `--toggle` that hides it first stops a listening recording (the
+  words land in the input, unsent) and gives up one still starting, as Escape does.
 - **Listening.** `--listen` does what the mic button does: the words land in the input to be read and sent, and nothing
   is ever sent by itself. It starts nothing when voice is off or Intelligence is paused; the window says why. A
   recording someone else started (a push-to-talk key, `wi voice start`) is never taken over: the window says one is
@@ -171,8 +196,9 @@ bind = SUPER, I, exec, wi-assistant --toggle --listen
   cancels its own recording by the id `wi.voice` gave it, so a late cancel never reaches one started since. Alt+S starts
   or stops the window's recording from the keyboard. Escape cancels the window's own recording before it does anything
   else; pressed while the recording is still starting, the cancel waits for the start's reply, which says whose it is. If a recording ends without the window ending it (the time limit, no microphone, the recorder failed) the
-  window shows the reason.
-- **Level.** While the window's recording listens, the window reads `level` and `quiet` from
+  window shows the reason. When `wi voice status` names another recording (the window's own was ended elsewhere and
+  someone else's runs now), the window's mic goes back to rest and says so; it never stops the other one.
+- **Level.** While the window's recording listens, the window reads `level`, `quiet` and `id` from
   [`wi voice status`](VOICE.md#level-and-end-of-speech) about ten times a second, off the main loop. The ordinary window
   shows the level as a thin meter beside the mic; where the orb has its place, the orb shows it instead.
 - **The orb.** Drawn only while the window's recording is starting, listening or transcribing, in a space to the right

@@ -101,7 +101,10 @@ words land in the input to check before sending; nothing is sent by itself.
 Push-to-talk keys and `wi voice stop` are unaffected. In Python, `start`
 returns the recording's `id` (a repeat returns the running one's), and
 `cancel(env, id)` discards only that recording, so the window never cancels
-one someone else started after its own ended.
+one someone else started after its own ended. While a recording is current,
+`status` also reports its `id` (it only names the audio file in the private
+runtime folder), so the window can tell that the recording it reads is no
+longer its own and stop waiting for it, rather than stopping someone else's.
 
 ## What is kept
 

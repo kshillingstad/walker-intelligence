@@ -235,25 +235,33 @@ class Status(unittest.TestCase):
     def test_listening_adds_level_and_quiet(self):
         with self.recording("listening", header() + tone(1) + silence(1.5)):
             got = voice.status(self.env)
-        self.assertEqual({k: got[k] for k in ("state", "mode", "seconds", "note", "level")},
-                         {"state": "listening", "mode": "print", "seconds": 3, "note": "", "level": 0.0})
+        self.assertEqual({k: got[k] for k in ("state", "mode", "seconds", "note", "id", "level")},
+                         {"state": "listening", "mode": "print", "seconds": 3, "note": "", "id": "0badc0de", "level": 0.0})
         self.assertAlmostEqual(got["quiet"], 1.5, delta=0.05)
 
     def test_other_states_and_unreadable_audio_add_nothing(self):
         for state, audio in (("starting", header() + tone(1)), ("transcribing", header() + tone(1)),
                              ("listening", b"RIFF" + b"h" * 40 + b"DATA"), ("listening", header(bits=8) + tone(1))):
             with self.recording(state, audio):
-                self.assertEqual(voice.status(self.env), {"state": state, "mode": "print", "seconds": 3, "note": ""})
+                self.assertEqual(voice.status(self.env), {"state": state, "mode": "print", "seconds": 3, "note": "", "id": "0badc0de"})
 
     def test_a_failing_measure_never_raises(self):
         with self.recording("listening", header() + tone(1)), mock.patch.object(voice, "_layout", side_effect=MemoryError):
-            self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "print", "seconds": 3, "note": ""})
+            self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "print", "seconds": 3, "note": "", "id": "0badc0de"})
+
+    def test_the_current_recording_is_named_and_no_recording_names_none(self):
+        # The window tells its own recording from one started since by this id (docs/VOICE.md#level-and-end-of-speech).
+        with self.recording("starting", header()):
+            self.assertEqual(voice.status(self.env)["id"], "0badc0de")
+        with mock.patch.object(voice, "current", lambda base: {}):
+            self.assertNotIn("id", voice.status(self.env))
 
     def test_paused_or_off_is_unchanged(self):
         Path(self.env["WI_CONFIG"]).write_text(json.dumps({"voice_enabled": False}))
         with self.recording("listening", header() + tone(1)):
             self.assertEqual(voice.status(self.env)["state"], "off")
             self.assertNotIn("level", voice.status(self.env))
+            self.assertNotIn("id", voice.status(self.env))
 
 
 if __name__ == "__main__":

@@ -161,7 +161,7 @@ class Flow(Base):
         for path, mode in ((wav, 0o600), (self.base / "voice.json", 0o600), (self.base, 0o700)):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
         self.assertEqual(os.getpgid(pid), pid)                       # its own process group
-        self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "ask", "seconds": 0, "note": ""})
+        self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "ask", "seconds": 0, "note": "", "id": started["id"]})
 
         result = voice.finish(self.env)
         self.assertEqual(result, {"text": SPOKEN, "cancelled": False, "then": "ask", "note": "Sent"})
@@ -705,12 +705,12 @@ class Status(Base):
         idle = '{"state": "idle", "mode": "", "seconds": 0, "note": ""}\n'
         self.assertEqual(self.cli("status", "--json")[:2], (OK, idle))
         self.mic(0.4)
-        voice.start(self.env, "type")
-        self.assertEqual(json.loads(self.cli("status", "--json")[1]), {"state": "starting", "mode": "type", "seconds": 0, "note": ""})
+        ident = voice.start(self.env, "type")["id"]
+        self.assertEqual(json.loads(self.cli("status", "--json")[1]), {"state": "starting", "mode": "type", "seconds": 0, "note": "", "id": ident})
         self.assertTrue(wait(lambda: voice.status(self.env)["state"] == "listening"))
         with mock.patch.object(voice, "clock", lambda: time.time() + 7):
             code, out, _ = self.cli("status", "--json")
-            self.assertEqual((code, json.loads(out)), (OK, {"state": "listening", "mode": "type", "seconds": 7, "note": ""}))
+            self.assertEqual((code, json.loads(out)), (OK, {"state": "listening", "mode": "type", "seconds": 7, "note": "", "id": ident}))
             self.assertEqual(self.cli("status")[:2], (OK, "listening 7 s\n"))
         with mock.patch.object(config, "load", side_effect=RuntimeError("boom")):
             self.assertEqual(self.cli("status", "--json")[:2], (OK, idle))

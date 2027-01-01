@@ -264,6 +264,11 @@ in {
         defaultText = lib.literalExpression "pkgs.callPackage ./assistant.nix {}";
         description = "The wi-assistant package.";
       };
+      preload = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Start the assistant window hidden at login (`wi-assistant --hidden`, with the engine), so even the first press shows it at once. It costs an idle window process and a running engine from login.";
+      };
     };
     ask = {
       enable = lib.mkEnableOption "the desktop Ask panel";
@@ -1023,6 +1028,43 @@ in {
     })
     (lib.mkIf cfg.ask.enable {home.packages = [cfg.ask.package];})
     (lib.mkIf cfg.assistant.enable {home.packages = [cfg.assistant.package];})
+    (lib.mkIf cfg.assistant.preload {
+      assertions = [
+        {
+          assertion = cfg.assistant.enable;
+          message = "programs.workstation-intelligence.assistant.preload needs assistant.enable.";
+        }
+      ];
+      # One window per session bus: the desktop's later `wi-assistant --toggle` is handed to this process, and closing
+      # the window (or --quit) exits 0, so it is not started again until the next login.
+      systemd.user.services.wi-assistant = {
+        Unit = {
+          Description = "Start the Workstation Intelligence assistant window hidden";
+          # The window needs WAYLAND_DISPLAY, and an engine started from here runs opencode from this unit's PATH and
+          # copies its environment into the tool server. After= only orders it: the compositor must export its
+          # environment, PATH included, to systemd before the graphical session starts (docs/ASSISTANT.md).
+          PartOf = ["graphical-session.target"];
+          After = ["graphical-session.target"];
+          # A switch leaves the running window, perhaps shown with a draft, alone: the next login or press runs the new
+          # package.
+          X-RestartIfChanged = false;
+        };
+        Service = {
+          # Where the compositor exported no PATH, the user manager's own lacks the per-user profiles and ~/.local/bin,
+          # and the engine would not find opencode. An exported PATH still leads.
+          ExecStart = "${pkgs.writeShellScript "wi-assistant-preload" ''
+            PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:$HOME/.local/bin"
+            exec ${cfg.assistant.package}/bin/wi-assistant --hidden
+          ''}";
+          Restart = "on-failure";
+          RestartSec = 5;
+          # The engine the window starts is shared with the keys and other clients, and SIGTERM closes the
+          # window as Close does (its own recording is cancelled through wi.voice): stopping this unit kills no more.
+          KillMode = "process";
+        };
+        Install.WantedBy = ["graphical-session.target"];
+      };
+    })
     (lib.mkIf ((cfg.assistant.enable || cfg.ask.enable) && cfg.palette != {}) {
       xdg.configFile."wi/theme.json".text = builtins.toJSON cfg.palette;
     })

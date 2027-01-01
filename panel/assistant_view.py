@@ -3365,7 +3365,8 @@ class Window:
 
     def listened(self, take, status, error):
         """A reading: the level for the orb and the meter; quiet long enough stops as the mic does (the words land in
-        the input, unsent); a recording that ended without the window says why."""
+        the input, unsent); a recording that ended without the window says why. A reading that names another
+        recording (an older wi.voice names none) means the window's own has ended."""
         self.polling = False
         if take != self.take or self.voice != "listening" or error or not isinstance(status, dict):
             return
@@ -3373,6 +3374,10 @@ class Window:
             self.take += 1
             self.set_voice("idle")
             return self.say(str(status.get("note") or "") or "The recording stopped.")
+        if status.get("id") and status["id"] != self.own:       # ended elsewhere, and someone else's runs now: never stop that
+            self.take += 1
+            self.set_voice("idle")
+            return self.say("The recording stopped. Another one is running now.")
         level, quiet, pause = status.get("level"), status.get("quiet"), self.focus["stop_on_pause"]
         if status.get("state") == "listening":
             self.orb.set_tone("listening")
@@ -3433,10 +3438,21 @@ class Window:
             self.unseen.discard(self.current)                   # it is on screen again: seen, and its safe requests may run
             self.fill()
             self.consider()
-        elif step == "hide":                                    # the one hotkey pressed again ends the window's own recording
-            if opts.get("listen") and self.voice in ("starting", "listening"):      # first: its words land in the input
+        elif step == "hide":
+            # A hidden window never keeps the mic open: the hotkey pressed again ends the window's own recording first,
+            # its words landing in the input. With --listen that is all it does, so the key that started it ends it (a
+            # press while it starts does nothing); a plain --toggle gives up a start on its way as Escape does.
+            if opts.get("listen") and self.voice in ("starting", "listening"):
                 return self.speak()
+            if self.voice == "listening":
+                self.speak()
+            elif self.voice == "starting":
+                self.cancel_voice()
             self.win.set_visible(False)
+        elif step == "preload":                                 # --hidden, the first call only: nothing shown, focused or heard
+            self.load_focus()
+            if not self.client:
+                self.connect(start=True)                        # the first press after login then finds the engine there
         elif step == "new":
             self.new()
         elif step == "image":                                   # after "new": the launcher's "image: …"

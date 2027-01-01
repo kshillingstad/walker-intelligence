@@ -1,7 +1,8 @@
 """wi-assistant: the assistant window. One instance: a second call is handed to the window that is already open.
 
 Closing the window (or --quit) quits; the engine keeps every conversation. Escape and --toggle only hide the window
-(--toggle when it is the focused one), so one hotkey brings it back at once. See docs/ASSISTANT.md.
+(--toggle when it is the focused one), so one hotkey brings it back at once. --hidden builds the window without showing
+it (a login preload), so even the first press after login finds it ready. See docs/ASSISTANT.md.
 
 WI_ASSISTANT_SELFTEST=1 builds the window over a fake engine, drives it and exits 0 or 1 (WI_ASSISTANT_SHOT=PATH also
 saves a picture of the window); WI_ASSISTANT_SELFTEST=hidden does the same without ever showing the window (it is
@@ -9,6 +10,7 @@ laid out by hand where a check needs that), leaving out only the saved picture. 
 window over the fake engine.
 """
 import os
+import signal
 import sys
 import tempfile
 
@@ -27,6 +29,16 @@ class App(Gtk.Application):
         alone = Gio.ApplicationFlags.NON_UNIQUE if self.testing or self.fake else Gio.ApplicationFlags.DEFAULT_FLAGS
         super().__init__(application_id=model.APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE | alone)
         self.env, self.window, self.code, self.scratch = env, None, 0, None
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.terminate)
+
+    def terminate(self):
+        """A systemd stop or logout (the login preload's service) ends the window as closing it does: its own
+        recording is cancelled and its temporary files go with it. Python's default would just exit."""
+        if self.window:
+            self.window.shutdown()
+        else:
+            self.quit()
+        return GLib.SOURCE_CONTINUE
 
     def backend(self):
         if not (self.testing or self.fake):
@@ -46,6 +58,8 @@ class App(Gtk.Application):
         if opts["action"] == "quit":
             if not first:
                 self.window.shutdown()
+            return 0
+        if opts["action"] == "hidden" and not first:            # a login preload that finds the window already there
             return 0
         if first:
             backend = self.backend()

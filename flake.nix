@@ -129,6 +129,13 @@
         terminal.enabledQueries = ["docker.*" "!docker.memory"];
       };
       chatConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext chatting.xdg.configFile."wi/config.json".text);
+      # The login preload: the window started hidden with the session, and never without the window itself.
+      preloaded = evaluate {
+        assistant.enable = true;
+        assistant.preload = true;
+      };
+      preloadUnit = preloaded.systemd.user.services.wi-assistant;
+      stray = evaluate {assistant.preload = true;};
       working = evaluate {
         terminal.enable = true;
         terminal.work.enable = true;
@@ -265,6 +272,13 @@
       assert !(refused {terminal.voice.stopOnPause = 1.5;}) && !(refused {terminal.voice.stopOnPause = 10;});
       assert refused {terminal.voice.stopOnPause = 20;} && refused {terminal.voice.stopOnPause = 0.1;};
       assert chatConfig.assistant_approval == "auto";
+      assert !(chatting.systemd.user.services ? wi-assistant);
+      assert lib.hasSuffix "-wi-assistant-preload" preloadUnit.Service.ExecStart && preloadUnit.Service.KillMode == "process";
+      assert preloadUnit.Unit.X-RestartIfChanged == false;
+      assert preloadUnit.Service.Restart == "on-failure" && preloadUnit.Install.WantedBy == ["graphical-session.target"];
+      assert preloadUnit.Unit.After == ["graphical-session.target"] && preloadUnit.Unit.PartOf == ["graphical-session.target"];
+      assert builtins.all (each: each.assertion) preloaded.assertions;
+      assert builtins.any (each: !each.assertion && lib.hasInfix "assistant.preload" each.message) stray.assertions;
       assert chatConfig.model_cache == {
         registry = "192.168.1.20:9188";
         ollama_host = "model-server";
