@@ -94,4 +94,12 @@ pristine "memory and missing"
 status "$wi" shell-init zsh;                      expect 0 shell-init
 if command -v zsh >/dev/null; then zsh -n "$("$wi" shell-init zsh --path)" || die "wi.zsh syntax"; ok; fi
 
+# The web page (docs/WEB.md) is packaged beside wi and refuses to run while web_enabled is off
+for name in index.html app.css app.js vibes.js; do
+  [ -s "$(dirname "$wi")/../lib/workstation-intelligence/web/$name" ] || die "web/$name is not packaged"; ok
+done
+status "$wi" web status;                          [ "$code" != 0 ] || die "wi web runs while disabled"; ok
+grep -q Traceback "$work/err" && die "traceback from wi web"; ok
+pristine "web"
+
 echo "installed checks passed: $count"

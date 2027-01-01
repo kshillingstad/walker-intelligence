@@ -168,6 +168,22 @@
           zsh.missingCommand = true;
         };
       };
+      serving = evaluate {
+        terminal.enable = true;
+        terminal.voice.stopOnPause = 1.5;
+        web = {
+          enable = true;
+          port = 7761;
+          open = ["brave" "--app={url}" "--start-fullscreen"];
+        };
+      };
+      servingConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext serving.xdg.configFile."wi/config.json".text);
+      servingDefaults = builtins.fromJSON (builtins.unsafeDiscardStringContext (evaluate {
+          terminal.enable = true;
+          web.enable = true;
+        }).xdg.configFile."wi/config.json".text);
+      # Settings that must fail an assertion rather than be ignored by wi.
+      refused = settings: builtins.any (each: !each.assertion) (evaluate settings).assertions;
     in {
       inherit (self.packages.${system}) default wi wi-ask wi-assistant wi-bar;
       # Build the example with real desktop helpers and both WI packages.
@@ -182,6 +198,8 @@
         } ''
           cp -r ${./.} src && chmod -R u+w src && cd src
           export HOME=$TMPDIR/home && mkdir -p "$HOME"
+          # The page's asset tests read web/; a checkout that left it out must fail here, not skip.
+          test -f web/index.html
           python3 -B -m unittest discover -s tests -t . -v
           touch "$out"
         '';
@@ -303,6 +321,38 @@
       assert lib.hasSuffix "/bin/python" (builtins.fromJSON (builtins.unsafeDiscardStringContext working.xdg.configFile."wi/config.json".text)).work_python;
       assert lib.hasSuffix "/bin/bwrap" (builtins.fromJSON (builtins.unsafeDiscardStringContext working.xdg.configFile."wi/config.json".text)).work_bwrap;
       assert lib.hasInfix "WI_MISSING_COMMAND=1" terminal.programs.zsh.initContent;
+      # The web page is off unless asked for, and then runs as a user service on the configured port.
+      assert !(terminal.systemd.user.services ? wi-web);
+      assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? web_enabled);
+      assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? web_port);
+      assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? voice_stop_on_pause);
+      assert servingConfig.web_enabled && servingConfig.web_port == 7761;
+      assert servingConfig.web_open == ["brave" "--app={url}" "--start-fullscreen"];
+      assert servingConfig.voice_stop_on_pause == 1.5;
+      assert servingDefaults.web_enabled && servingDefaults.web_port == 7760 && !(servingDefaults ? web_open);
+      assert lib.hasSuffix "/bin/wi web serve" serving.systemd.user.services.wi-web.Service.ExecStart;
+      assert serving.systemd.user.services.wi-web.Service.UMask == "0077";
+      assert serving.systemd.user.services.wi-web.Install.WantedBy == ["graphical-session.target"];
+      assert serving.systemd.user.services.wi-web.Unit.After == ["graphical-session.target"];
+      assert serving.systemd.user.services.wi-web.Unit.PartOf == ["graphical-session.target"];
+      # The engine and recorders it starts are shared: only the server itself is stopped with the unit.
+      assert serving.systemd.user.services.wi-web.Service.KillMode == "process";
+      assert serving.systemd.user.services.wi-web.Service.RestartPreventExitStatus == 3;
+      assert !(builtins.any (each: !each.assertion) serving.assertions);
+      assert refused {web.enable = true;};
+      assert refused {
+        terminal.enable = true;
+        web.enable = true;
+        web.port = 80;
+      };
+      assert refused {
+        terminal.enable = true;
+        terminal.voice.stopOnPause = 20;
+      };
+      assert refused {
+        terminal.enable = true;
+        terminal.voice.stopOnPause = 0.1;
+      };
       assert lib.hasInfix "WI_LEADER='??'" terminal.programs.zsh.initContent;
         pkgs.runCommand "module-check" {} ''touch "$out"'';
     });

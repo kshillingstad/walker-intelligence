@@ -9,7 +9,8 @@ stdenvNoCC.mkDerivation {
   version = "0.2.0";
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [../wi ../desktop/zsh ../desktop/walker/answer.lua];
+    # web/ is the optional browser page (docs/WEB.md); `wi web serve` finds it beside the wi package.
+    fileset = lib.fileset.unions [../wi ../web ../desktop/zsh ../desktop/walker/answer.lua];
   };
   dontConfigure = true;
   dontBuild = true;
@@ -17,7 +18,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     lib=$out/lib/workstation-intelligence
     mkdir -p "$lib" "$out/bin" "$out/share/wi"
-    cp -r wi desktop "$lib/"
+    cp -r wi web desktop "$lib/"
     ${python3.interpreter} -m compileall -q --invalidation-mode unchecked-hash "$lib"
     ln -s "$lib/desktop/zsh/wi.zsh" "$out/share/wi/wi.zsh"
     # Isolated mode ignores PYTHONPATH, the user site directory and the working directory.

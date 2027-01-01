@@ -201,6 +201,12 @@
     // lib.optionalAttrs (term.voice.action != null) {voice_then = term.voice.action;}
     // lib.optionalAttrs (term.voice.type != []) {voice_type = term.voice.type;}
     // lib.optionalAttrs (term.voice.typeSpace != null) {voice_type_space = term.voice.typeSpace;}
+    // lib.optionalAttrs (term.voice.stopOnPause != null) {voice_stop_on_pause = term.voice.stopOnPause;}
+    // lib.optionalAttrs cfg.web.enable {
+      web_enabled = true;
+      web_port = cfg.web.port;
+    }
+    // lib.optionalAttrs (cfg.web.enable && cfg.web.open != []) {web_open = cfg.web.open;}
     // lib.optionalAttrs term.agent.enable {
       agent_enabled = true;
       agent_base_model = term.agent.baseModel;
@@ -261,6 +267,24 @@ in {
         default = pkgs.callPackage ./assistant.nix {};
         defaultText = lib.literalExpression "pkgs.callPackage ./assistant.nix {}";
         description = "The wi-assistant package.";
+      };
+    };
+    # The optional browser page (`wi web`), see docs/WEB.md. Phase 1 listens on 127.0.0.1 only; use `ssh -L` from elsewhere.
+    web = {
+      enable = lib.mkEnableOption "`wi web`, the assistant as a full-screen browser page on 127.0.0.1 (needs terminal.enable)";
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 7760;
+        description = "Port on 127.0.0.1 for the page. There is no setting for another address.";
+      };
+      open = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["brave" "--app={url}" "--start-fullscreen"];
+        description = ''
+          How `wi web open` shows the page. `{url}` may be a whole argument or part of one. Empty means
+          `["xdg-open" "{url}"]`; the example opens a full-screen app window.
+        '';
       };
     };
     ask = {
@@ -708,6 +732,15 @@ in {
           default = null;
           description = "Whether typed words end with a space, so that consecutive dictations do not run together. Defaults to true.";
         };
+        stopOnPause = lib.mkOption {
+          type = lib.types.nullOr lib.types.number;
+          default = null;
+          example = 1.5;
+          description = ''
+            Seconds of quiet after speech (0.5 to 10) after which the web page stops a recording it started.
+            Unset means off. Push-to-talk keys are unaffected.
+          '';
+        };
       };
       agent = {
         enable = lib.mkEnableOption "`wi agent`, which answers questions that need looking around through opencode with a local model";
@@ -1019,6 +1052,11 @@ in {
           assertion = lib.all validHostModels (builtins.attrValues term.assistant.hosts);
           message = "Each WI host requires distinct installed model names. Only those names can be in toolModels.";
         }
+        {
+          # wi reads any other value as off, so a typo would silently disable the option.
+          assertion = term.voice.stopOnPause == null || (term.voice.stopOnPause >= 0.5 && term.voice.stopOnPause <= 10);
+          message = "programs.workstation-intelligence.terminal.voice.stopOnPause must be between 0.5 and 10 seconds.";
+        }
       ];
       home.packages = [term.package];
       xdg.configFile."wi/config.json".text = builtins.toJSON wiConfig;
@@ -1049,6 +1087,43 @@ in {
           then ["default.target"]
           else [owner];
       });
+    })
+    (lib.mkIf cfg.web.enable {
+      assertions = [
+        {
+          assertion = term.enable;
+          message = "programs.workstation-intelligence.web.enable needs terminal.enable: the page is served by wi.";
+        }
+        {
+          # wi falls back to 7760 for privileged ports, so the service would listen somewhere the option does not say.
+          assertion = cfg.web.port >= 1024;
+          message = "programs.workstation-intelligence.web.port must be 1024 or higher.";
+        }
+      ];
+    })
+    (lib.mkIf (term.enable && cfg.web.enable) {
+      # Loopback only, so it needs no network target; `wi web open` starts it on demand if it is not running.
+      systemd.user.services.wi-web = {
+        Unit = {
+          Description = "Serve the Workstation Intelligence web page on 127.0.0.1";
+          # An engine started from here copies this unit's environment into its tool server: it must start after the
+          # compositor has exported WAYLAND_DISPLAY and HYPRLAND_INSTANCE_SIGNATURE, or desktop tools fail for its life.
+          PartOf = ["graphical-session.target"];
+          After = ["graphical-session.target"];
+        };
+        Service = {
+          ExecStart = "${lib.getExe term.package} web serve";
+          Restart = "on-failure";
+          RestartSec = 5;
+          # Exit 3 is a refusal (not enabled, port busy, already running) that a restart cannot fix.
+          RestartPreventExitStatus = 3;
+          # The engine and recorders the server starts are shared with the window and the keys: stopping or
+          # restarting the server (wi web stop, a Home Manager switch) must not kill them with it.
+          KillMode = "process";
+          UMask = "0077";
+        };
+        Install.WantedBy = ["graphical-session.target"];
+      };
     })
     # Only the older routes read an answer in the launcher.
     (lib.mkIf (term.enable && launcher.enable && builtins.elem launcher.route ["auto" "menu"]) {

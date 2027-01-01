@@ -277,6 +277,14 @@ def managed(env=None):
         # Typing the words into the focused window: the text is appended as one argument, after "--" so it is never an option.
         "voice_type": argv_list(data.get("voice_type")) or ["wtype", "--"],
         "voice_type_space": data.get("voice_type_space") is not False,
+        # Seconds of quiet after speech that a front end (the web page) may treat as the end of a recording. 0: off.
+        "voice_stop_on_pause": float(value) if type(value := data.get("voice_stop_on_pause")) in (int, float) and 0.5 <= value <= 10 else 0.0,
+        # wi web: the optional browser front end (docs/WEB.md). Off unless enabled; it only ever listens on 127.0.0.1.
+        "web_enabled": data.get("web_enabled") is True,
+        "web_port": value if type(value := data.get("web_port")) is int and 1024 <= value <= 65535 else 7760,
+        # How `wi web open` shows the page; {url} is replaced as a whole argument. For a full-screen app window, for
+        # example: ["brave", "--app={url}", "--start-fullscreen"] (then {url} is part of an argument).
+        "web_open": argv_list(data.get("web_open")) or ["xdg-open", "{url}"],
         # wi work: tasks handed to a sandboxed opencode run. Models as [{"name": "provider/model", "label", "remote"}] (default:
         # the local model), where results go, a Python with numpy, pandas and matplotlib, the sandbox program, a time limit
         # in seconds, and the folders whose files may be handed over (default: the home folder, never its hidden parts).

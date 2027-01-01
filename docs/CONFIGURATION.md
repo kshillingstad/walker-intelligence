@@ -148,6 +148,18 @@ option is null and the config key keeps its default.
 | `assistant.enable` | boolean | `false` | `chat_open` | Install `wi-assistant`; with `terminal.enable`, `wi chat` and the launcher open it. |
 | `assistant.package` | package | from this flake |  | The `wi-assistant` package. |
 
+### The web page: `web`
+
+The optional [browser front end](WEB.md), served by `wi` on 127.0.0.1 only. It needs `terminal.enable`; when enabled
+the module also adds the `wi-web` systemd user service (`wi web serve`), part of `graphical-session.target` so the
+engine it may start gets the desktop session's environment.
+
+| Option | Type | Default | Config key | What it does |
+|---|---|---|---|---|
+| `web.enable` | boolean | `false` | `web_enabled` | Turn `wi web` on and start the `wi-web` user service. While off, every `wi web` command refuses. |
+| `web.port` | port, 1024 or higher | `7760` | `web_port` | Port on 127.0.0.1. There is no setting for another address; from elsewhere use `ssh -L 7760:127.0.0.1:7760 host`. |
+| `web.open` | list of string | `[]` | `web_open` | How `wi web open` shows the page; `{url}` may be part of an argument. Empty: `["xdg-open" "{url}"]`. Full screen: `["brave" "--app={url}" "--start-fullscreen"]`. |
+
 ### The launcher: `ask.launcher`
 
 | Option | Type | Default | Config key | What it does |
@@ -312,6 +324,7 @@ Only the graphical assistant can grant private host access.
 | `terminal.voice.action` | one of "ask", "type", "copy", "print" | unset | `voice_then` | What the words are for when `start` has no `--then`: `ask`, `type`, `copy`, `print`. Default `ask`. |
 | `terminal.voice.type` | list of string | `[]` | `voice_type` | Typing command; the words are appended as one argument. Empty: `wtype --`. |
 | `terminal.voice.typeSpace` | boolean | unset | `voice_type_space` | End typed words with a space. Default true. |
+| `terminal.voice.stopOnPause` | number between 0.5 and 10 | unset | `voice_stop_on_pause` | Seconds of quiet after speech after which the [web page](WEB.md#voice-level) stops a recording it started. Unset: off. Push-to-talk keys are unaffected. |
 
 ### Work: `terminal.work`
 

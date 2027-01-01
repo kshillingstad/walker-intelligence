@@ -23,6 +23,7 @@ COMMANDS = {
     "mcp": ("wi.commands.mcp", "Serve wi's tools to an MCP host such as OpenCode over stdio: wi mcp [--read-only] [--config]"),
     "browser-mcp": ("wi.commands.browser", "Serve the browser tools to the assistant's engine over stdio: wi browser-mcp [--check]"),
     "tmux": ("wi.commands.tmux", "List tmux panes and search recent local output: wi tmux list | search TEXT"),
+    "web": ("wi.commands.web", "The optional browser front end, when web_enabled: wi web serve|open|url|status|stop"),
     "voice": ("wi.commands.voice", "Press a key, speak, release: wi voice start|stop|toggle|cancel|status (transcribed locally)"),
     "release": ("wi.commands.release", "Free the graphics card now: stop image generation, the engine and running asks, and unload Ollama models"),
     "warm": ("wi.commands.warm", "Load the question model now so the first question is fast"),

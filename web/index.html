@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Workstation Intelligence</title>
+<link rel="stylesheet" href="app.css">
+<link rel="modulepreload" href="vibes.js">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<canvas id="vibes" aria-hidden="true"></canvas>
+
+<aside id="drawer" class="drawer" aria-label="Conversations" inert>
+  <div class="drawer-head">
+    <h2>Conversations</h2>
+    <button type="button" id="drawer-close" class="flat" aria-label="Close the list">Close</button>
+  </div>
+  <input type="search" id="search" placeholder="Search titles" maxlength="200" autocomplete="off" spellcheck="false" aria-label="Search conversations">
+  <ol id="sessions" class="sessions"></ol>
+  <p id="sessions-empty" class="muted" hidden>No conversations.</p>
+</aside>
+
+<div class="shell">
+  <header class="top">
+    <button type="button" id="drawer-open" class="flat" aria-controls="drawer" aria-expanded="false" title="Conversations (Ctrl+K)">Conversations</button>
+    <h1 id="title">New conversation</h1>
+    <button type="button" id="new" class="flat" title="Start a new conversation">New</button>
+  </header>
+
+  <main id="scroller" class="conversation">
+    <div id="page" class="page">
+      <div id="welcome" class="welcome">
+        <p class="hello">Ask about this computer, your projects or anything else.</p>
+        <p class="muted">Enter sends. Shift+Enter adds a line. Voice text lands here for you to check before sending.</p>
+      </div>
+      <ol id="messages" class="messages" aria-live="polite"></ol>
+      <section id="approvals" class="approvals" aria-label="Requests waiting for an answer"></section>
+    </div>
+  </main>
+
+  <aside class="side" aria-hidden="true">
+    <div id="orb" class="orb"></div>
+    <p id="voice-caption" class="voice-caption"></p>
+  </aside>
+
+  <form id="composer" class="composer" autocomplete="off">
+    <textarea id="text" rows="1" maxlength="8000" placeholder="Ask anything" aria-label="Message" spellcheck="true"></textarea>
+    <div class="controls">
+      <button type="button" id="voice" class="voice" aria-pressed="false" title="Speak (the words go into the text box)">Speak</button>
+      <span class="meter" aria-hidden="true"><span id="meter-fill" class="meter-fill"></span></span>
+      <button type="button" id="voice-cancel" class="flat" hidden>Cancel</button>
+      <span id="count" class="count muted"></span>
+      <button type="button" id="abort" class="flat" hidden>Stop</button>
+      <button type="submit" id="send" class="primary">Send</button>
+    </div>
+  </form>
+
+  <footer class="status" aria-live="polite">
+    <span id="status-link" class="item"></span>
+    <span id="status-model" class="item"></span>
+    <span id="status-voice" class="item"></span>
+    <button type="button" id="elsewhere" class="flat item attention" hidden></button>
+    <span id="status-note" class="item note"></span>
+  </footer>
+</div>
+
+<div id="error" class="error" role="alert" hidden>
+  <div class="error-text">
+    <strong id="error-message"></strong>
+    <span id="error-hint"></span>
+  </div>
+  <button type="button" id="error-close" class="flat">Dismiss</button>
+</div>
+</body>
+</html>
