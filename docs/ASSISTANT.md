@@ -156,27 +156,34 @@ bind = SUPER, I, exec, wi-assistant --toggle --listen
 ```
 
 - **Settings.** `assistant_focus` (`terminal.assistant.focus`, default off) shows the window full screen each time it
-  is shown, with the conversation list folded away; Ctrl+K and Ctrl+J still reach every conversation, F11 leaves and
-  re-enters full screen, and Escape hides the window at once instead of leaving full screen first. `voice_stop_on_pause` (`terminal.voice.stopOnPause`, 0.5 to 10 seconds, default off) ends a recording the
-  window started once you have been quiet that long. Both work without the other: stop-on-pause also works in the
-  ordinary window, and focus mode without it waits for you to press the key again.
+  is shown, with the conversation list folded away and its search cleared; Ctrl+K and Ctrl+J still reach every
+  conversation, Ctrl+F opens the switcher, F11 leaves and re-enters full screen, and Escape hides the window at once
+  instead of leaving full screen first. `voice_stop_on_pause` (`terminal.voice.stopOnPause`, 0.5 to 10 seconds, default
+  off) ends a recording the window started once you have been quiet that long. Both work without the other:
+  stop-on-pause also works in the ordinary window, and focus mode without it waits for you to press the key again.
+- **One hotkey.** While the window's own recording listens, `--toggle --listen` stops it instead of hiding the window
+  (the words land in the input), so the key that started it ends it; the next press hides the window. A press while it
+  is still starting does nothing, and a recording someone else started is left alone and the window hides.
 - **Listening.** `--listen` does what the mic button does: the words land in the input to be read and sent, and nothing
   is ever sent by itself. It starts nothing when voice is off or Intelligence is paused; the window says why. A
   recording someone else started (a push-to-talk key, `wi voice start`) is never taken over: the window says one is
-  already running, neither stops nor cancels it, and its words go where that recording was meant to go. Alt+S starts
+  already running, neither stops nor cancels it, and its words go where that recording was meant to go. The window
+  cancels its own recording by the id `wi.voice` gave it, so a late cancel never reaches one started since. Alt+S starts
   or stops the window's recording from the keyboard. Escape cancels the window's own recording before it does anything
-  else. If a recording ends without the window ending it (the time limit, no microphone, the recorder failed) the
+  else; pressed while the recording is still starting, the cancel waits for the start's reply, which says whose it is. If a recording ends without the window ending it (the time limit, no microphone, the recorder failed) the
   window shows the reason.
 - **Level.** While the window's recording listens, the window reads `level` and `quiet` from
   [`wi voice status`](VOICE.md#level-and-end-of-speech) about ten times a second, off the main loop. The ordinary window
   shows the level as a thin meter beside the mic; where the orb has its place, the orb shows it instead.
 - **The orb.** Drawn only while the window's recording is starting, listening or transcribing, in a space to the right
   of the conversation column when the window is full screen and its conversation side (all of it in focus mode) is at
-  least 1200 pixels wide; below 1360 pixels the column narrows to leave the orb 160. Otherwise it is hidden.
+  least 1200 pixels wide; below 1360 pixels the column narrows to leave the orb 160. It is never larger than 420 by
+  220 pixels, centred in that space, because every frame is drawn in full on the main loop. Otherwise it is hidden.
   It opens with the level, settles while the words are transcribed and fades out when the words arrive. It stops
   drawing entirely when it is hidden, faded out, or the window is hidden, and draws at most 30 frames a second.
 - **Working light.** While the open conversation is running, a full-screen window's edge breathes with the theme's
-  accent color (a CSS animation; nothing is drawn by Python).
+  accent color: a CSS animation of the colors alone, in a few steps a second rather than every frame, since each step
+  repaints the whole window (nothing is drawn by Python).
 - **Motion.** With the desktop's animations off (`gtk-enable-animations`), the orb is a still figure that only changes
   size with the level, and the edge light is steady.
 - **Left out.** The overlay's arrival sweep, floating dust, filament backdrop, letter-by-letter titles and the dissolve
@@ -199,7 +206,7 @@ come from one table (`KEYS` in `panel/assistant_model.py`), and a test holds thi
 | Ctrl+N | A new conversation |
 | Ctrl+Down | One row down in the list |
 | Ctrl+Up | One row up in the list |
-| Ctrl+F | Search the list |
+| Ctrl+F | Search the list (the switcher while the list is folded away) |
 | **Window** | |
 | Ctrl+L | Focus the input |
 | Alt+S | Start or stop speaking into the input |

@@ -95,7 +95,9 @@ class FakeRecording(unittest.TestCase):
     def test_a_recording_speaks_then_goes_quiet_and_stop_brings_the_words(self):
         fake = self.fake
         self.assertEqual(fake.voice("status"), {"state": "idle", "mode": "", "seconds": 0, "note": ""})
-        self.assertEqual(fake.voice("start"), {"state": "starting", "mode": "print", "max_seconds": 30})
+        started = fake.voice("start")
+        self.assertEqual(started, {"state": "starting", "mode": "print", "max_seconds": 30, "id": fake.recording["id"]})
+        self.assertRegex(started["id"], r"^[0-9a-f]{8}$")
         self.assertEqual(fake.voice("status")["state"], "starting")
         states, begun = [], time.monotonic()
         while time.monotonic() - begun < 2.5:
@@ -119,7 +121,9 @@ class FakeRecording(unittest.TestCase):
         self.assertEqual(fake.voice("cancel"), {"state": "idle", "cancelled": True})
         self.assertEqual((fake.voice("status")["state"], fake.voice("cancel")), ("idle", {"state": "idle", "cancelled": False}))
         fake.elsewhere = "type"
-        self.assertEqual(fake.voice("start"), {"state": "listening", "mode": "type", "max_seconds": 30, "already": True})
+        theirs = fake.voice("start")
+        self.assertEqual(theirs, {"state": "listening", "mode": "type", "max_seconds": 30, "already": True, "id": fake.recording["id"]})
+        self.assertEqual(fake.voice("start")["id"], theirs["id"])                           # a repeat names the running one
         self.assertEqual((fake.voice("status")["state"], fake.voice("status")["mode"]), ("listening", "type"))
         self.assertEqual(fake.voice("stop")["then"], "type")
         fake.elsewhere, fake.ends = None, "The recording reached its time limit and was discarded."
@@ -129,6 +133,14 @@ class FakeRecording(unittest.TestCase):
         fake.ends = None
         fake.voice("start")
         self.assertEqual(fake.voice("status")["note"], "")
+
+    def test_a_cancel_with_an_id_ends_only_that_recording(self):
+        fake = self.fake
+        old = fake.voice("start")["id"]
+        fake.voice("cancel", old)
+        new = fake.voice("start")["id"]
+        self.assertEqual((fake.voice("cancel", old), fake.named, fake.recording["id"]), ({"state": "idle", "cancelled": False}, old, new))
+        self.assertEqual((fake.voice("cancel", new), fake.recording), ({"state": "idle", "cancelled": True}, None))
 
     def test_focus_settings_are_what_the_self_test_sets(self):
         self.assertEqual(self.fake.focus_settings(), {"focus": False, "stop_on_pause": 0.0})

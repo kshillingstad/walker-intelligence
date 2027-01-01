@@ -1516,7 +1516,7 @@ KEYS = (
     ("Ctrl+N", "new", "A new conversation", "Conversations"),
     ("Ctrl+Down", "down", "One row down in the list", "Conversations"),
     ("Ctrl+Up", "up", "One row up in the list", "Conversations"),
-    ("Ctrl+F", "search", "Search the list", "Conversations"),
+    ("Ctrl+F", "search", "Search the list (the switcher while the list is folded away)", "Conversations"),
     ("Ctrl+L", "input", "Focus the input", "Window"),
     ("Alt+S", "speak", "Start or stop speaking into the input", "Window"),
     ("Ctrl+/", "shortcuts", "Show these keys", "Window"),
@@ -1728,7 +1728,8 @@ def steps_for(opts, visible=False, active=False):
     """What the one window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot, quit.
 
     `raise` is for a window that is shown but not focused: it is mapped again so the compositor brings it here. `listen`
-    starts the window's own recording, as the mic button does; a toggle that hides does not listen."""
+    starts the window's own recording, as the mic button does; a toggle that hides does not listen, and with `listen`
+    its hide first stops a recording of the window's own (Window.do), so one hotkey starts and ends it."""
     action = opts["action"]
     if action == "quit":
         return ["quit"]
@@ -1781,9 +1782,10 @@ class Engine:
         from wi import model_preferences
         return model_preferences.candidates(self.env)[0]
 
-    def voice(self, action):
+    def voice(self, action, ident=None):
         """Start or stop a recording whose words come back here ("print" mode), with whichever wi.voice is installed;
-        "status" is wi.voice.status, which never raises (an older one has no "level" or "quiet")."""
+        "status" is wi.voice.status, which never raises (an older one has no "level" or "quiet"). "cancel" with the id
+        "start" returned ends only that recording; an older wi.voice returns no id, and its cancel takes none."""
         from wi import voice
         if action == "status":
             return voice.status(self.env)
@@ -1792,7 +1794,7 @@ class Engine:
                 raise WiError("unavailable", "This wi cannot hand spoken words to the window.")
             return voice.start(self.env, then="print")
         if action == "cancel":
-            return voice.cancel(self.env)
+            return voice.cancel(self.env, ident) if ident else voice.cancel(self.env)
         return voice.finish(self.env)
 
     def focus_settings(self):

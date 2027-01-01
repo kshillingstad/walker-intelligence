@@ -343,6 +343,7 @@ class FakeEngine:
         # self-test sets `elsewhere` to a mode for a recording someone else started, or `ends` to the note of one that
         # stops by itself.
         self.focus, self.stop_on_pause, self.elsewhere, self.ends, self.recording, self.note = False, 0.0, None, None, None, ""
+        self.named = None
         self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None}
         PLACES.update(work=str(self.folder / "wi-work"), pictures=str(self.folder))
 
@@ -371,9 +372,10 @@ class FakeEngine:
     # stop-on-pause of half a second ends it by about two seconds in.
     SOUND, SILENCE = 0.2, 1.0
 
-    def voice(self, action):
-        """wi.voice's answers, shaped as start, finish, cancel and status give them. "status" is polled several times a
-        second, so it is not kept in `heard`."""
+    def voice(self, action, ident=None):
+        """wi.voice's answers, shaped as start, finish, cancel and status give them; a cancel with an id ends only that
+        recording, and `named` keeps the last id asked for. "status" is polled several times a second, so it is not
+        kept in `heard`."""
         idle = {"state": "idle", "mode": "", "seconds": 0, "note": ""}
         now, held = time.monotonic(), self.recording
         if action == "status":
@@ -394,10 +396,14 @@ class FakeEngine:
         self.heard.append(action)
         if action == "start":
             if held or self.elsewhere:
-                self.recording = held or {"since": None, "mode": self.elsewhere}
-                return {"state": "listening", "mode": self.recording["mode"], "max_seconds": 30, "already": True}
-            self.recording, self.note = {"since": now, "mode": "print"}, ""
-            return {"state": "starting", "mode": "print", "max_seconds": 30}
+                self.recording = held or {"since": None, "mode": self.elsewhere, "id": os.urandom(4).hex()}
+                return {"state": "listening", "mode": self.recording["mode"], "max_seconds": 30, "already": True, "id": self.recording["id"]}
+            self.recording, self.note = {"since": now, "mode": "print", "id": os.urandom(4).hex()}, ""
+            return {"state": "starting", "mode": "print", "max_seconds": 30, "id": self.recording["id"]}
+        if action == "cancel":
+            self.named = ident
+            if ident is not None and (held or {}).get("id") != ident:
+                return {"state": "idle", "cancelled": False}
         self.recording = None
         if action == "cancel":
             return {"state": "idle", "cancelled": held is not None}

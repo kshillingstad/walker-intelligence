@@ -8,6 +8,7 @@ only turns the twist, so a given (t, amount) always draws the same picture.
 import math
 
 MIN_WIDTH, MIN_HEIGHT = 120, 70  # below this a figure of eight reads as a smudge, so nothing is drawn
+WIDTH, HEIGHT = 420, 220  # its own size, and the most it is given: every frame is drawn in full
 MARGIN = 6
 SPREAD = (0.035, 0.24)  # thread offset, in units of the figure's half width, when closed and fully open
 TWIST = 0.35  # turns of the helix per second; slow enough to read as drifting light, not spinning

@@ -84,7 +84,7 @@ class Orb(Lazy):
     OPEN = {"starting": 0.12, "transcribing": 0.22, "error": 0.08}  # how open the bundle rests without a voice
 
     def __init__(self, palette=None):
-        super().__init__(420, 220, palette)
+        super().__init__(shape.WIDTH, shape.HEIGHT, palette)
         self.tone, self.lit, self.level = "off", "listening", 0.0
         self.amount, self.fade, self.t = 0.0, 0.0, 0.0
 

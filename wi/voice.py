@@ -258,7 +258,7 @@ def start(env=None, then=None):
         if now := current(base):
             if now["state"] == "transcribing":
                 raise WiError("busy", "Still transcribing.", "", UNAVAILABLE)
-            return {"state": now["state"], "mode": now["mode"], "max_seconds": cfg["voice_max_seconds"], "already": True}
+            return {"state": now["state"], "mode": now["mode"], "max_seconds": cfg["voice_max_seconds"], "already": True, "id": now["id"]}
         sweep(base)                                      # whatever a crash left behind
         ident = os.urandom(4).hex()
         path = audio(base, ident)
@@ -280,16 +280,19 @@ def start(env=None, then=None):
         asks.changed(env)
     proc.returncode = 0                                  # it outlives this command on purpose: no warning when collected
     supervise(base, ident, proc.pid, begun, cfg["voice_max_seconds"], env)
-    return {"state": "starting", "mode": mode, "max_seconds": cfg["voice_max_seconds"]}
+    return {"state": "starting", "mode": mode, "max_seconds": cfg["voice_max_seconds"], "id": ident}
 
 
-def cancel(env=None):
-    """Stop and discard. Works while paused or disabled, so switching Intelligence off can call it."""
+def cancel(env=None, ident=None):
+    """Stop and discard. Works while paused or disabled, so switching Intelligence off can call it. With the id start
+    returned, only that recording: whoever started it never discards one started since by someone else."""
     base = asks.folder(os.environ if env is None else env)
     if not base:
         return {"state": "idle", "cancelled": False}
     with Lock(base):
         data = read(base)
+        if ident is not None and data.get("id") != ident:
+            return {"state": "idle", "cancelled": False}
         busy = data.get("state") in ACTIVE
         if data.get("state") in ("starting", "listening"):
             halt(data.get("pid"), data.get("start"))

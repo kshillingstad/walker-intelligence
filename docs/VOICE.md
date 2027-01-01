@@ -98,7 +98,10 @@ starts polling late only knows about speech in the last 10 seconds. The
 `voice_stop_on_pause` (`terminal.voice.stopOnPause`, 0.5 to 10 seconds,
 default off) is set, stops a recording it started once `quiet` reaches it. The
 words land in the input to check before sending; nothing is sent by itself.
-Push-to-talk keys and `wi voice stop` are unaffected.
+Push-to-talk keys and `wi voice stop` are unaffected. In Python, `start`
+returns the recording's `id` (a repeat returns the running one's), and
+`cancel(env, id)` discards only that recording, so the window never cancels
+one someone else started after its own ended.
 
 ## What is kept
 

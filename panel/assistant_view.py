@@ -60,6 +60,12 @@ def say(label, text):
     label.set_tooltip_text(text)
 
 
+def ours(started):
+    """A voice start's reply that made the window a recording of its own: not one already running (someone else's, or a
+    given-up one of the window's that is being ended), and one whose words come back here."""
+    return isinstance(started, dict) and not started.get("already") and started.get("mode", "print") == "print"
+
+
 def set_markup(label, markup):
     """Markup built by the model module. Should it ever fail to parse, the text is shown without any formatting."""
     try:
@@ -700,8 +706,10 @@ class Window:
         self.identity, self.resynced, self.wait, self.retry_at = None, False, 2, 0         # which engine this is; looking for it again
         self.over, self.sheet_kind, self.sheet_lines = None, None, []
         # Voice: which start of the window's own recording is current (a reply for an older one is dropped), the level
-        # poll and whether a reading is in flight; focus mode as config gives it; whether the orb has its place.
+        # poll and whether a reading is in flight; focus mode as config gives it; whether the orb has its place; the
+        # id wi.voice gave the window's recording, and a start still on its way (its thread, and its reply once back).
         self.take, self.poll, self.polling, self.room = 0, 0, False, False
+        self.own, self.begun = None, None
         self.focus = {"focus": False, "stop_on_pause": 0.0}
         self.win = Gtk.ApplicationWindow(application=app, title="Assistant", default_width=1080, default_height=740)
         self.win.add_css_class("assistant")
@@ -763,8 +771,8 @@ class Window:
 
     def position_pane(self, frame, child, rect):
         """The column, centred; in a wide full-screen window also the orb's place right of it, kept at least ROOM wide
-        (the column narrows for it only between 1200 and 1360 pixels). The place comes and goes with the width, so the
-        orb is shown or hidden after this layout, not during it."""
+        (the column narrows for it only between 1200 and 1360 pixels) and at most the orb's own size, centred in the
+        space. The place comes and goes with the width, so the orb is shown or hidden after this layout, not during it."""
         width, height = frame.get_width(), frame.get_height()
         room = self.full() and width >= 1200
         if room != self.room:
@@ -773,7 +781,9 @@ class Window:
         wide = min(width - 2 * ROOM if room else width, 1040)
         left = (width - wide) // 2
         if child is self.orb:
-            rect.x, rect.width = left + wide + 12, max(width - left - wide - 24, orb.shape.MIN_WIDTH)
+            space = width - left - wide - 24
+            rect.width = max(min(space, orb.shape.WIDTH), orb.shape.MIN_WIDTH)
+            rect.x = left + wide + 12 + max(space - rect.width, 0) // 2
             rect.height = max(min(height, rect.width * 11 // 21), orb.shape.MIN_HEIGHT)     # the orb's own proportions
             rect.y = (height - rect.height) // 2
         else:
@@ -1210,7 +1220,9 @@ class Window:
                 result, error = None, WiError("failed", "That did not work.")
             if done and not self.closed:
                 GLib.idle_add(lambda: done(result, error) and False)
-        Thread(target=run, daemon=True).start()
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
     def say(self, text=""):
         self.note.set_text(model.one_line(text, 300))
@@ -2752,7 +2764,10 @@ class Window:
         self.new()
 
     def key_search(self, _=None):
-        self.search.grab_focus()
+        """The list's search; with the list folded away (focus mode, full screen) the switcher, which searches them all."""
+        if self.sidebar.get_visible():
+            return self.search.grab_focus()
+        self.key_switcher() if not self.switch.get_visible() else self.switch_entry.grab_focus()
 
     def key_input(self, _=None):
         self.entry.grab_focus()
@@ -3295,11 +3310,13 @@ class Window:
         A recording someone else started (a push-to-talk key, `wi voice start`) is left to them: not listened to, not
         stopped, not cancelled, and its words go where it was started for."""
         def started(result, error):
-            theirs = isinstance(result, dict) and (result.get("already") or result.get("mode", "print") != "print")
-            if take != self.take:                               # given up while it started (Escape): end it if it is ours
-                if not error and not theirs:
-                    self.work(lambda: self.backend.voice("cancel"))
+            self.begun = None
+            theirs = not ours(result)
+            if take != self.take:                               # given up while it started (Escape): end it if it is ours,
+                if not error and not theirs:                    # by its id, so a recording started since is left alone
+                    self.work(lambda: self.backend.voice("cancel", result.get("id")))
                 return
+            self.own = None if error or theirs else result.get("id")
             self.set_voice("idle" if error or theirs else "listening")
             if error:
                 self.orb.set_tone("error")
@@ -3322,10 +3339,14 @@ class Window:
             self.buffer.set_text((have.rstrip() + " " if have.strip() else "") + words)
             self.say()
             self.entry.grab_focus()
+        def begin():
+            reply["result"] = self.backend.voice("start")
+            return reply["result"]
         if self.voice == "idle":
-            take = self.take = self.take + 1
+            take, reply = self.take + 1, {}
+            self.take = take
             self.set_voice("starting")
-            self.work(lambda: self.backend.voice("start"), started)
+            self.begun = (self.work(begin, started), reply)
         elif self.voice == "listening":
             self.set_voice("transcribing")
             self.say("Transcribing…")
@@ -3362,10 +3383,14 @@ class Window:
             self.speak()
 
     def cancel_voice(self):
-        self.take += 1                                          # a start still on its way is cancelled when it arrives
+        """Only the window's own recording is cancelled, by its id. A start still on its way is ended when its reply
+        shows it is the window's (see speak): until then it may have joined someone else's, which is left alone."""
+        listening, own = self.voice == "listening", self.own
+        self.take += 1
         self.set_voice("idle")
         self.say("Recording cancelled.")
-        self.work(lambda: self.backend.voice("cancel"), lambda _, error: error and self.say(error.message))
+        if listening:
+            self.work(lambda: self.backend.voice("cancel", own), lambda _, error: error and self.say(error.message))
 
     # -- the window itself
 
@@ -3387,7 +3412,11 @@ class Window:
         """Full screen or not: focus mode folds the conversation list away while full screen (Ctrl+K and Ctrl+J still
         reach every conversation). The orb's place follows in position_pane. GTK 4 sets the "fullscreen" class itself;
         setting it here too keeps the edge light's rule (assistant.css) to what this window believes."""
-        self.sidebar.set_visible(not (self.focus["focus"] and self.full()))
+        folded = self.focus["focus"] and self.full()
+        self.sidebar.set_visible(not folded)
+        if folded and self.search.get_text():                   # a query nobody can see would filter Ctrl+J and Ctrl+Tab
+            self.search.set_text("")
+            self.searched()
         (self.win.add_css_class if self.full() else self.win.remove_css_class)("fullscreen")
         self.frame.queue_allocate()
 
@@ -3404,7 +3433,9 @@ class Window:
             self.unseen.discard(self.current)                   # it is on screen again: seen, and its safe requests may run
             self.fill()
             self.consider()
-        elif step == "hide":
+        elif step == "hide":                                    # the one hotkey pressed again ends the window's own recording
+            if opts.get("listen") and self.voice in ("starting", "listening"):      # first: its words land in the input
+                return self.speak()
             self.win.set_visible(False)
         elif step == "new":
             self.new()
@@ -3467,8 +3498,11 @@ class Window:
         self.tmux_links.clear()
         self.web_links.clear()
         self.settings_writer.shutdown(wait=False)
-        if self.voice in ("starting", "listening"):
-            Thread(target=lambda: self.backend.voice("cancel")).start()
+        if self.begun:                                          # a start on its way: wait for it, past the window, and end it if ours
+            thread, reply = self.begun
+            Thread(target=lambda: (thread.join(10), ours(reply.get("result")) and self.backend.voice("cancel", reply["result"].get("id")))).start()
+        elif self.voice == "listening":
+            Thread(target=lambda: self.backend.voice("cancel", self.own)).start()
         in_flight = [path for job in self.jobs for path in job["temporary"]]
         for path in [c["path"] for c in self.chips if c.get("ours")] + self.shots + in_flight:
             Path(path).unlink(missing_ok=True)
