@@ -145,6 +145,7 @@
     // lib.optionalAttrs (imageOptions != {}) {image_runner_options = imageOptions;}
     // lib.optionalAttrs (term.image.check != null) {image_check = term.image.check;}
     // lib.optionalAttrs (term.assistant.approval != null) {assistant_approval = term.assistant.approval;}
+    // lib.optionalAttrs term.assistant.focus {assistant_focus = true;}
     // lib.optionalAttrs (term.image.timeout != null) {image_timeout = term.image.timeout;}
     // lib.optionalAttrs (term.image.directory != null) {image_dir = term.image.directory;}
     // lib.optionalAttrs (!term.image.keepQuestionModel) {image_keep_llm = false;}
@@ -201,6 +202,7 @@
     // lib.optionalAttrs (term.voice.action != null) {voice_then = term.voice.action;}
     // lib.optionalAttrs (term.voice.type != []) {voice_type = term.voice.type;}
     // lib.optionalAttrs (term.voice.typeSpace != null) {voice_type_space = term.voice.typeSpace;}
+    // lib.optionalAttrs (term.voice.stopOnPause != null) {voice_stop_on_pause = term.voice.stopOnPause;}
     // lib.optionalAttrs term.agent.enable {
       agent_enabled = true;
       agent_base_model = term.agent.baseModel;
@@ -708,6 +710,15 @@ in {
           default = null;
           description = "Whether typed words end with a space, so that consecutive dictations do not run together. Defaults to true.";
         };
+        stopOnPause = lib.mkOption {
+          type = lib.types.nullOr lib.types.number;
+          default = null;
+          example = 1.5;
+          description = ''
+            Seconds of quiet after speech (0.5 to 10) after which the assistant window stops a recording it started;
+            the words land in its input, never sent by themselves. Unset means off. Push-to-talk keys are unaffected.
+          '';
+        };
       };
       agent = {
         enable = lib.mkEnableOption "`wi agent`, which answers questions that need looking around through opencode with a local model";
@@ -801,6 +812,16 @@ in {
             `auto` adds local sandbox work and allows those actions in background conversations while the app is running.
             Web access requires a separate decision for each chat. Remote work, typing and pressing browser buttons always need approval.
             "Allow everything" is only ever chosen in the window, for one conversation.
+          '';
+        };
+        focus = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = ''
+            Focus mode: the assistant window opens full screen with the conversation list folded away (Ctrl+K and
+            Ctrl+J still reach every conversation, F11 leaves and re-enters full screen), and while it listens a figure
+            of light follows your voice beside the conversation. Bind `wi-assistant --toggle --listen` to one key to
+            show it and start listening; see docs/ASSISTANT.md.
           '';
         };
         home = lib.mkOption {
@@ -1018,6 +1039,11 @@ in {
         {
           assertion = lib.all validHostModels (builtins.attrValues term.assistant.hosts);
           message = "Each WI host requires distinct installed model names. Only those names can be in toolModels.";
+        }
+        {
+          # wi ignores a value out of range, which would turn stop-on-pause off without a word.
+          assertion = term.voice.stopOnPause == null || (term.voice.stopOnPause >= 0.5 && term.voice.stopOnPause <= 10);
+          message = "terminal.voice.stopOnPause must be between 0.5 and 10 seconds.";
         }
       ];
       home.packages = [term.package];

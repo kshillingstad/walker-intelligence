@@ -137,6 +137,52 @@ ends the chat's connection grant. A dropped connection stops the request.
 Choosing a server leaves voice, unattended errands and separate work
 approvals unchanged.
 
+## Focus mode
+
+Focus mode is the same window, full screen and voice first: one key shows it and starts listening, a figure-of-eight
+of light (the orb) follows your voice beside the conversation, and the edge of the screen glows softly while the
+assistant works. It is the earlier GTK overlay's flow rebuilt inside this window: the same conversations, approvals,
+keys and engine, with no second program, no layer above the desktop and no keyboard grab.
+
+```console
+$ wi-assistant --listen              # show the window and start listening in it
+$ wi-assistant --toggle --listen     # for one hotkey: show and listen; hide when it is the focused window
+```
+
+With Hyprland, for example:
+
+```
+bind = SUPER, I, exec, wi-assistant --toggle --listen
+```
+
+- **Settings.** `assistant_focus` (`terminal.assistant.focus`, default off) shows the window full screen each time it
+  is shown, with the conversation list folded away; Ctrl+K and Ctrl+J still reach every conversation, F11 leaves and
+  re-enters full screen, and Escape hides the window at once instead of leaving full screen first. `voice_stop_on_pause` (`terminal.voice.stopOnPause`, 0.5 to 10 seconds, default off) ends a recording the
+  window started once you have been quiet that long. Both work without the other: stop-on-pause also works in the
+  ordinary window, and focus mode without it waits for you to press the key again.
+- **Listening.** `--listen` does what the mic button does: the words land in the input to be read and sent, and nothing
+  is ever sent by itself. It starts nothing when voice is off or Intelligence is paused; the window says why. A
+  recording someone else started (a push-to-talk key, `wi voice start`) is never taken over: the window says one is
+  already running, neither stops nor cancels it, and its words go where that recording was meant to go. Alt+S starts
+  or stops the window's recording from the keyboard. Escape cancels the window's own recording before it does anything
+  else. If a recording ends without the window ending it (the time limit, no microphone, the recorder failed) the
+  window shows the reason.
+- **Level.** While the window's recording listens, the window reads `level` and `quiet` from
+  [`wi voice status`](VOICE.md#level-and-end-of-speech) about ten times a second, off the main loop. The ordinary window
+  shows the level as a thin meter beside the mic; where the orb has its place, the orb shows it instead.
+- **The orb.** Drawn only while the window's recording is starting, listening or transcribing, in a space to the right
+  of the conversation column when the window is full screen and its conversation side (all of it in focus mode) is at
+  least 1200 pixels wide; below 1360 pixels the column narrows to leave the orb 160. Otherwise it is hidden.
+  It opens with the level, settles while the words are transcribed and fades out when the words arrive. It stops
+  drawing entirely when it is hidden, faded out, or the window is hidden, and draws at most 30 frames a second.
+- **Working light.** While the open conversation is running, a full-screen window's edge breathes with the theme's
+  accent color (a CSS animation; nothing is drawn by Python).
+- **Motion.** With the desktop's animations off (`gtk-enable-animations`), the orb is a still figure that only changes
+  size with the level, and the edge light is steady.
+- **Left out.** The overlay's arrival sweep, floating dust, filament backdrop, letter-by-letter titles and the dissolve
+  on close are not part of the window. The overlay's plain-Enter approval is not either: requests are still answered
+  with their buttons, Alt+A and Alt+D.
+
 ## Keys
 
 Ctrl+/ (or the `?` button) shows this list in the window. The window's keys, the list it shows and the table below all
@@ -156,10 +202,11 @@ come from one table (`KEYS` in `panel/assistant_model.py`), and a test holds thi
 | Ctrl+F | Search the list |
 | **Window** | |
 | Ctrl+L | Focus the input |
+| Alt+S | Start or stop speaking into the input |
 | Ctrl+/ | Show these keys |
 | F1 | Show what the assistant can do |
 | F11 | Toggle fullscreen for the chat or image preview |
-| Escape | Close what is open on top, else hide the window |
+| Escape | Cancel the window's recording, else close what is open on top, else hide the window |
 | **Requests** | |
 | Alt+A | Allow a request except remote work or a new host or tmux connection |
 | Alt+D | Deny the waiting request |

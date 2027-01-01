@@ -1,4 +1,5 @@
 """Offline demo conversations and a stand-in engine shared by unit tests and the optional GTK self-test."""
+import math
 import os
 from pathlib import Path
 import queue
@@ -338,6 +339,10 @@ class FakeEngine:
     def __init__(self, folder, up=True, approval="ask"):
         self.folder, self.up, self.client, self.is_paused, self.heard, self.mode = Path(folder), up, None, False, [], approval
         self.reviewing, self.probes = False, 0
+        # Focus mode as config.load would give it, and the recording the fake microphone is making (see voice): the
+        # self-test sets `elsewhere` to a mode for a recording someone else started, or `ends` to the note of one that
+        # stops by itself.
+        self.focus, self.stop_on_pause, self.elsewhere, self.ends, self.recording, self.note = False, 0.0, None, None, None, ""
         self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None}
         PLACES.update(work=str(self.folder / "wi-work"), pictures=str(self.folder))
 
@@ -362,9 +367,44 @@ class FakeEngine:
     def models(self):
         return fake_models()
 
+    # The fake recording, in seconds since it began: starting until sound arrives, then speech, then quiet, so a
+    # stop-on-pause of half a second ends it by about two seconds in.
+    SOUND, SILENCE = 0.2, 1.0
+
     def voice(self, action):
+        """wi.voice's answers, shaped as start, finish, cancel and status give them. "status" is polled several times a
+        second, so it is not kept in `heard`."""
+        idle = {"state": "idle", "mode": "", "seconds": 0, "note": ""}
+        now, held = time.monotonic(), self.recording
+        if action == "status":
+            if not held:
+                return {**idle, "note": self.note}                # as wi.voice, the reason stays until the next start
+            if held["since"] is None:                           # someone else's recording: the fake only knows it runs
+                return {**idle, "state": "listening", "mode": held["mode"]}
+            if self.ends:                                       # it ended without the window (the time limit, no microphone)
+                self.recording, self.note = None, self.ends
+                return {**idle, "note": self.note}
+            age = now - held["since"]
+            if age < self.SOUND:
+                return {**idle, "state": "starting", "mode": "print"}
+            speech = age < self.SILENCE
+            return {**idle, "state": "listening", "mode": "print", "seconds": int(age),
+                    "level": round(0.35 + 0.3 * abs(math.sin(age * 9)), 3) if speech else 0.02,
+                    "quiet": 0.0 if speech else round(age - self.SILENCE, 2)}
         self.heard.append(action)
-        return {"state": "starting", "mode": "print"} if action == "start" else {"text": "what is on workspace two", "then": "print", "cancelled": False, "note": ""}
+        if action == "start":
+            if held or self.elsewhere:
+                self.recording = held or {"since": None, "mode": self.elsewhere}
+                return {"state": "listening", "mode": self.recording["mode"], "max_seconds": 30, "already": True}
+            self.recording, self.note = {"since": now, "mode": "print"}, ""
+            return {"state": "starting", "mode": "print", "max_seconds": 30}
+        self.recording = None
+        if action == "cancel":
+            return {"state": "idle", "cancelled": held is not None}
+        return {"text": "what is on workspace two", "then": held["mode"] if held else "print", "cancelled": False, "note": ""}
+
+    def focus_settings(self):
+        return {"focus": self.focus is True, "stop_on_pause": float(self.stop_on_pause)}
 
     def comfy(self):
         self.heard.append("comfy")

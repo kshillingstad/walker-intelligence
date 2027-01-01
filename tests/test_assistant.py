@@ -917,7 +917,7 @@ class Attachments(unittest.TestCase):
 
 class CommandLine(unittest.TestCase):
     def test_parsing(self):
-        base = {"action": "show", "session": None, "snapshot": None, "image": None}
+        base = {"action": "show", "session": None, "snapshot": None, "image": None, "listen": False}
         self.assertEqual(m.parse_args([]), base)
         self.assertEqual(m.parse_args(["--session", "ses_abc123"]), {**base, "session": "ses_abc123"})
         self.assertEqual([m.parse_args([flag])["action"] for flag in ("--new", "--toggle", "--quit", "--version", "--help")], ["new", "toggle", "quit", "version", "help"])

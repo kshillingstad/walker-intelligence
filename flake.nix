@@ -148,6 +148,14 @@
           allowReads = true;
         };
       };
+      # Focus mode and stop-on-pause; an out-of-range pause is refused here, since wi would quietly ignore it.
+      focused = evaluate {
+        terminal.enable = true;
+        terminal.assistant.focus = true;
+        terminal.voice.stopOnPause = 1.5;
+      };
+      focusConfig = builtins.fromJSON focused.xdg.configFile."wi/config.json".text;
+      refused = settings: builtins.any (each: !each.assertion) (evaluate (lib.recursiveUpdate {terminal.enable = true;} settings)).assertions;
       onDemandConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext onDemandTmux.xdg.configFile."wi/config.json".text);
       browsing = evaluate {
         terminal = {
@@ -252,6 +260,10 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? chat_open);
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? assistant_approval);
       assert builtins.length chatting.home.packages == 2;
+      assert !(chatConfig ? assistant_focus) && !(chatConfig ? voice_stop_on_pause);
+      assert focusConfig.assistant_focus && focusConfig.voice_stop_on_pause == 1.5;
+      assert !(refused {terminal.voice.stopOnPause = 1.5;}) && !(refused {terminal.voice.stopOnPause = 10;});
+      assert refused {terminal.voice.stopOnPause = 20;} && refused {terminal.voice.stopOnPause = 0.1;};
       assert chatConfig.assistant_approval == "auto";
       assert chatConfig.model_cache == {
         registry = "192.168.1.20:9188";

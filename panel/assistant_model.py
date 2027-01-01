@@ -32,7 +32,7 @@ PROMPT_LIMIT, REF_BYTES = 6000, 32 * 1024 * 1024         # wi.image's own limits
 DOC_BYTES, INLINE_CHARS, DOC_FILES, SNIFF = 200 * 1024 * 1024, 12_000, 8, 65536       # a document: its size, what is sent inline, how many, what is read to tell its type
 HINT = "Ask about this computer, attach a file or make an image."
 ASK, DESCRIBE = "Ask anything", "Describe the picture to generate on this device"
-USAGE_TEXT = """usage: wi-assistant [--session ID | --new | --image TEXT | --toggle | --quit] [--snapshot PATH]
+USAGE_TEXT = """usage: wi-assistant [--session ID | --new | --image TEXT | --toggle | --quit] [--listen] [--snapshot PATH]
 
 The assistant window. A second call is handed to the window that is already open.
 In the window Ctrl+/ lists the keys and F1 shows what the assistant can do.
@@ -40,6 +40,7 @@ In the window Ctrl+/ lists the keys and F1 shows what the assistant can do.
   --new            start a new conversation
   --image TEXT     make a picture from TEXT in a new conversation (also --image=TEXT)
   --toggle         show the window; hide it when it is the focused window (for one hotkey)
+  --listen         also start listening: the words land in the input, never sent by themselves
   --quit           close the window (for switching Intelligence off)
   --snapshot PATH  save a picture of the window itself (not the screen) as a PNG
   --version"""
@@ -1517,10 +1518,11 @@ KEYS = (
     ("Ctrl+Up", "up", "One row up in the list", "Conversations"),
     ("Ctrl+F", "search", "Search the list", "Conversations"),
     ("Ctrl+L", "input", "Focus the input", "Window"),
+    ("Alt+S", "speak", "Start or stop speaking into the input", "Window"),
     ("Ctrl+/", "shortcuts", "Show these keys", "Window"),
     ("F1", "capabilities", "Show what the assistant can do", "Window"),
     ("F11", "fullscreen", "Toggle fullscreen for the chat or image preview", "Window"),
-    ("Escape", "hide", "Close what is open on top, else hide the window", "Window"),
+    ("Escape", "hide", "Cancel the window's recording, else close what is open on top, else hide the window", "Window"),
     ("Alt+A", "allow", "Allow a request except remote work or a new host or tmux connection", "Requests"),
     ("Alt+D", "deny", "Deny the waiting request", "Requests"),
     ("Alt+Left", "older", "Image mode: the picture made before", "Pictures"),
@@ -1682,8 +1684,8 @@ def capability_page(caps, mode, review=False):
 # ---- the command line and the single window
 
 def parse_args(argv):
-    """{"action": show | new | toggle | quit | version | help, "session", "snapshot"}; ValueError names what is wrong."""
-    out, at, argv = {"action": "show", "session": None, "snapshot": None, "image": None}, 0, list(argv)
+    """{"action": show | new | toggle | quit | version | help, "session", "snapshot", "image", "listen"}; ValueError names what is wrong."""
+    out, at, argv = {"action": "show", "session": None, "snapshot": None, "image": None, "listen": False}, 0, list(argv)
     while at < len(argv):
         arg = argv[at]
         if arg.startswith("--image=") or arg == "--image":
@@ -1706,6 +1708,8 @@ def parse_args(argv):
                 raise ValueError("--snapshot needs an absolute path ending in .png.")
             else:
                 out["snapshot"] = value
+        elif arg == "--listen":
+            out["listen"] = True
         elif arg in ("--new", "--toggle", "--quit", "--version", "--help"):
             if out["action"] != "show":
                 raise ValueError("Give one of --new, --toggle and --quit.")
@@ -1715,13 +1719,16 @@ def parse_args(argv):
         at += 1
     if out["session"] and out["action"] != "show":
         raise ValueError("--session cannot be combined with another action.")
+    if out["listen"] and (out["action"] not in ("show", "toggle", "new") or out["session"]):
+        raise ValueError("--listen goes alone or with --toggle or --new.")
     return out
 
 
 def steps_for(opts, visible=False, active=False):
-    """What the one window does with a command line, in order: present, raise, hide, new, image, select, snapshot, quit.
+    """What the one window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot, quit.
 
-    `raise` is for a window that is shown but not focused: it is mapped again so the compositor brings it here."""
+    `raise` is for a window that is shown but not focused: it is mapped again so the compositor brings it here. `listen`
+    starts the window's own recording, as the mic button does; a toggle that hides does not listen."""
     action = opts["action"]
     if action == "quit":
         return ["quit"]
@@ -1729,7 +1736,7 @@ def steps_for(opts, visible=False, active=False):
         steps = ["hide"] if visible and active else ["raise"] if visible else ["present"]
     else:
         steps = ["present"] + (["new"] if action == "new" else ["new", "image"] if action == "image" else ["select"] if opts["session"] else [])
-    return steps + (["snapshot"] if opts["snapshot"] and steps != ["hide"] else [])
+    return steps + (["listen"] if opts.get("listen") and steps != ["hide"] else []) + (["snapshot"] if opts["snapshot"] and steps != ["hide"] else [])
 
 
 # ---- the engine adapter
@@ -1775,8 +1782,11 @@ class Engine:
         return model_preferences.candidates(self.env)[0]
 
     def voice(self, action):
-        """Start or stop a recording whose words come back here ("print" mode), with whichever wi.voice is installed."""
+        """Start or stop a recording whose words come back here ("print" mode), with whichever wi.voice is installed;
+        "status" is wi.voice.status, which never raises (an older one has no "level" or "quiet")."""
         from wi import voice
+        if action == "status":
+            return voice.status(self.env)
         if action == "start":
             if "print" not in getattr(voice, "MODES", ()):       # an older wi.voice would hand the words to the launcher
                 raise WiError("unavailable", "This wi cannot hand spoken words to the window.")
@@ -1784,6 +1794,12 @@ class Engine:
         if action == "cancel":
             return voice.cancel(self.env)
         return voice.finish(self.env)
+
+    def focus_settings(self):
+        """Focus mode and stop-on-pause (seconds, 0.0 off), read when the window opens: an older wi has neither key."""
+        cfg = config.load(self.env)
+        pause = cfg.get("voice_stop_on_pause")
+        return {"focus": cfg.get("assistant_focus") is True, "stop_on_pause": float(pause) if type(pause) in (int, float) else 0.0}
 
     def comfy(self):
         from wi import image
