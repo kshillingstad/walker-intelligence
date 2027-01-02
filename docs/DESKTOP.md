@@ -86,8 +86,9 @@ Errands run unattended. The engine enforces a smaller set of tools for them.
 | `desk_act` (focus, move, go, open a page) | asks | denied |
 | `desk_arrange` (focus, move, go) | denied | allowed |
 | `desk_list`, `projects`, `calc` | allowed | allowed |
-| `query`, `memory_search` | allowed | denied |
-| `image`, `work` | asks | denied |
+| `query`, `models` | allowed | denied |
+| `memory_search` | asks | denied |
+| `image_settings`, `image`, `work` | asks | denied |
 | browser tools | web access requires this chat's permission, typing and presses ask each time | all denied |
 | [tmux](TMUX.md) | read when enabled, connect once per chat and session for commands | all denied |
 

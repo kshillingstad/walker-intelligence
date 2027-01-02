@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 from wi import asks, logs, render
 from wi.result import UNAVAILABLE, USAGE, WiError
@@ -104,9 +105,18 @@ def resolve(pane, env=None):
     ref = pane.get("ref") if isinstance(pane, dict) else pane
     if not isinstance(ref, str) or not (PANE.fullmatch(ref) or REF.fullmatch(ref)):
         raise WiError("invalid_argument", "Use a tmux pane ID or reference from the pane list.", exit=USAGE)
-    for row in panes(env):
-        if ref in (row["pane"], row["ref"]):
-            return row
+    for attempt in range(3):
+        rows = panes(env)
+        for row in rows:
+            if ref in (row["pane"], row["ref"]):
+                return row
+        # A fast command can exit between /proc losing its cwd and tmux
+        # reporting the retained pane's start path. Wait only for missing
+        # metadata. A real directory change invalidates the grant at once.
+        if (attempt == 2 or not REF.fullmatch(ref)
+                or any(row["pane"] == ref.partition(":")[0] and row["cwd"] for row in rows)):
+            break
+        time.sleep(0.015)
     raise WiError("tmux_stale", "That pane changed or closed.", "List the panes again before continuing.")
 
 

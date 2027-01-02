@@ -73,6 +73,16 @@ class TmuxBackend(unittest.TestCase):
             with self.assertRaises(WiError):
                 tmux.resolve(a, {})
 
+    def test_retained_window_briefly_has_no_directory_while_exiting(self):
+        finished = {"pane": "%2", "ref": "%2:0123456789abcdef", "cwd": "/original", "dead": True}
+        exiting = {**finished, "ref": "%2:0000000000000000", "cwd": "", "dead": False}
+        with patch.object(tmux, "panes", side_effect=[[exiting], [], [finished]]):
+            self.assertEqual(tmux.resolve(finished), finished)
+        with patch.object(tmux, "panes", return_value=[dict(exiting, cwd="/different")]) as panes:
+            with self.assertRaises(WiError):
+                tmux.resolve(finished)
+            panes.assert_called_once()
+
     def test_invalid_arguments_never_reach_tmux(self):
         with patch.object(tmux, "_call", side_effect=AssertionError):
             for pane in ("%4;kill-server", "next", None, {}, ["%1"]):

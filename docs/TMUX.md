@@ -68,19 +68,42 @@ command reference.
 
 ## Follow coding agents in Activity
 
-In the chat sidebar, enable **Third-party agents** to see the same
-terminal sessions. The list is off by default. **Open** means the CLI is
-alive. **Bell** means a pane in its window rang the bell. Click a row to
-return to that pane. Turning the list off leaves the agents running.
+Enable **Third-party agents** at the bottom of the sidebar to see agents
+above your WI chats. The list is off by default. Install each CLI on
+`PATH` and [enable tmux](#enable-local-reads) first.
 
 To start a fresh chat, choose **+** beside **Third-party agents**, pick
 Claude Code, Codex or OpenCode, then select a local project or **Browse…**.
-Check the full path before choosing **Start agent**. WI opens the CLI in a
-new window of a dedicated `wi-agents` session. A session with that name
-created outside WI is left alone. Each CLI must be installed on PATH.
-Sign in, type prompts and handle permission requests in the terminal.
-WI passes no chat transcript or command text. Each CLI can read the
-selected project and send data using its own account and settings.
+Check the full path before choosing **Start agent**. WI opens the CLI in
+the chat area with its own tmux session (`wi-agents`, `wi-agents-2`, …).
+Sign in, type prompts and handle permissions in that terminal. Each CLI
+can read the selected project and send data under its own account and
+settings. WI passes no chat transcript or command text.
+
+Choose **Open in new window** to tile the agent beside a chat or another
+agent. **Ctrl+Shift+F11** hides or restores the terminal toolbar.
+**Ctrl+Shift+C** copies selected text and **Ctrl+Shift+V** pastes.
+Click the sidebar row to return to the agent. Closing the view or
+turning off the list leaves the CLI running. Agents started elsewhere
+open in an external terminal. For shared sessions, use **Open in terminal**.
+
+### Read the sidebar badges
+
+| Badge | Meaning |
+|---|---|
+| Working | The CLI reports activity. |
+| Needs input | Check the CLI for a question or permission request. |
+| Ready | A turn appears to have ended. The CLI is still open. |
+| Open | The CLI is running without a more specific hint. |
+| Bell | A terminal rang the bell. Check it for details. |
+| Finished / Failed | The CLI exited with code zero / a nonzero code or signal. |
+
+These are hints. A short turn can finish between checks, and a silent
+CLI can still need input. WI checks Claude Code's local process status
+and asks tmux to match Codex's default title indicators. For compatible
+OpenCode launches, WI loads a local status plugin for that process only.
+It reports the displayed session's state to tmux and skips custom CLI
+configurations. None of these signals approve requests or read pane text.
 
 ### Resume an existing conversation
 
@@ -105,6 +128,17 @@ only and saves no copy of these conversations. Unnamed sessions show a
 short ID. Missing project folders, subagents and cloud-only chats are
 excluded. The picker checks up to 2,000 recent Codex entries and 512 recent
 Claude Code files. Narrow the search to see results beyond the newest 50.
+
+### Archive a conversation
+
+Exit the CLI first. In **Third-party agents → + → Resume**, select the
+conversation and choose **Archive…**. Check the provider, title, folder
+and session ID before confirming. This changes the provider's local
+archive and removes the entry from Resume. The transcript is kept.
+
+Codex's archive command may include child threads. WI uses Claude Code's
+local `archived.json` marker, recognized by the Claude Agent SDK. Claude
+clients without archive support may still list the conversation.
 
 ### Other ways to start agents
 

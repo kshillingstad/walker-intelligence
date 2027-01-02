@@ -19,13 +19,14 @@ The launcher and the talk key lead here: `wi launcher ask` starts a new conversa
 labels the words an errand ("bring up the build dashboard"), which runs unattended and is only listed. See
 [the front door](DESKTOP.md#the-front-door).
 
-There is one window. A second call is handed to the running one, which shows itself and does what was asked. Closing
-the window and `--quit` quit the program: nothing stays in the background, and the engine keeps the conversations.
+One application handles all the windows. A second call goes to the main window. Closing
+the main window or using `--quit` closes all views. The engine keeps the conversations.
 Escape closes what is open on top (the quick switcher, a sheet) and otherwise only hides the window: the program
 stays, and the desktop's key or another `wi-assistant` shows it again where it was. `--toggle` only hides a focused
 window, so the same key brings it back at once; a window that is shown but not focused is brought to the current
 workspace instead. The Wayland app id (the class in compositor rules) is
-`wi-assistant`; the application id on the session bus is `dev.wi.Assistant`. With Hyprland, for example:
+`wi-assistant`. Chat and terminal pop-outs use `wi-chat` and `wi-agent` so the compositor can tile them separately.
+The application id on the session bus is `dev.wi.Assistant`. An example for Hyprland follows.
 
 ```
 bind = SUPER, I, exec, wi-assistant --toggle
@@ -60,12 +61,22 @@ keeps its current colors.
 
 ## What it shows
 
+- **Third-party agents** is off by default. With [tmux enabled](TMUX.md#enable-local-reads),
+  turn it on at the bottom of the sidebar to see agents above your WI chats.
+  Choose **+** to [start, resume or archive a session](TMUX.md#follow-coding-agents-in-activity).
+  An agent started here opens in the chat area. Choose **Open in new window**
+  to tile its terminal beside a chat. Closing the terminal view leaves the agent running.
 - **The list** is grouped by day (Today, Yesterday, a weekday, Previous 30 days, then months). Each row is the title and
   the start of the last answer. A spinner marks a conversation that is working, `asks` one that waits for your answer,
   `errand` one that ran unattended, a model's label one that is not on the default model, `remote` one whose work was
   sent to a remote model, and a dot one that finished while you were looking elsewhere (it goes when you open it). Search filters by title and preview as you type and, from three characters, also asks
-  the engine, which finds older conversations by title. Right-click a row (or use the button beside the title) to
-  rename or delete; delete asks first.
+  the engine, which finds older conversations by title. Right-click a row or use **⋮** beside the title to
+  open the chat in a new window, rename it or delete it with confirmation.
+- **Side by side.** Choose **Open in new window** to move an existing chat and its draft, or press
+  **Ctrl+Shift+N** for a new chat. Each extra window has its own input. Click a detached chat in the
+  main list to raise it. **Ctrl+Shift+F11** hides or restores the toolbar. Approval prompts stay visible.
+  Moving a chat clears temporary web and tmux permissions and the **Allows all** override.
+  Close a pop-out to return the chat to the main list. Save or send the draft first.
 - **The conversation** shows your words on the right and the answers as they arrive.
   A tool call opens to its arguments and output.
 - **Copy Markdown** below a finished reply keeps its formatting and code fences.
@@ -122,6 +133,10 @@ keeps its current colors.
   next reply to a different model, or [add a model or server](#models-and-servers).
   Unavailable models are greyed out. Each new chat starts with the
   configured local model. You can change it before sending the first message.
+- The picker gives short tips for recognized models. In a chat with
+  tools, ask “Which of my models can edit an image, and which would you
+  choose for a poster?” The assistant can [check the configured choices](TOOLS.md#models)
+  and use the same tips. [Compare image models](IMAGES.md#choose-an-image-model).
 - **This chat** (the gear by the input) opens **Chat settings** with the
   conversation title. Change [reasoning](#thinking-and-effort) and the
   [work model](#work-and-remote-models) here. Switch to [Image mode](#image-mode)
@@ -248,6 +263,7 @@ come from one table (`KEYS` in `panel/assistant_model.py`), and a test holds thi
 | Ctrl+K | Quick switcher: type to filter, Up and Down, Enter to jump |
 | Ctrl+J | The next conversation that needs you: waiting for approval, then finished unseen, then still running |
 | Ctrl+N | A new conversation |
+| Ctrl+Shift+N | A new chat in a separate window |
 | Ctrl+Down | One row down in the list |
 | Ctrl+Up | One row up in the list |
 | Ctrl+F | Search the list (the switcher while the list is folded away) |
@@ -257,6 +273,7 @@ come from one table (`KEYS` in `panel/assistant_model.py`), and a test holds thi
 | Ctrl+/ | Show these keys |
 | F1 | Show what the assistant can do |
 | F11 | Toggle fullscreen for the chat or image preview |
+| Ctrl+Shift+F11 | Hide or show the toolbar |
 | Escape | Cancel the window's recording, else close what is open on top, else hide the window |
 | **Requests** | |
 | Alt+A | Allow a request except remote work or a new host or tmux connection |
@@ -316,6 +333,30 @@ chats. This never grants permission to send a picture to a server.
 The launcher shortcut `image: a red cube` (or `img:`) starts a new image
 chat with those defaults. Turn **Image** off to return to chat.
 
+### Set up pictures in ordinary chat
+
+With **Image** off and a chat model that supports tools, try this sequence.
+
+1. “Which of my models would you use for an ultrawide watercolor wallpaper?
+   Explain the trade-offs. Don't generate anything yet.”
+2. “For this chat, set the shape to ultrawide and select your suggested
+   model. Just change the settings.” Switch on **Image** to inspect the
+   model and **This chat** controls, then switch it off to continue chatting.
+3. “Draw a white lighthouse on a rocky headland in fog at dawn. Leave
+   the left third of the image open for desktop icons.”
+
+The settings change affects only this conversation in the running app.
+Ask “Reset the image settings for this chat” to start over. To choose a
+different model or shape for one picture, say “for this picture only.”
+WI gives the chat model your current choices as guidance. Check **Run
+details and prompt** below a result for the settings and words actually
+used. After enhancement, look for **Run details and enhanced prompt**.
+If the model leaves out your selected settings, WI fills them in on a
+review card. Check the choices and press **Make it**. You can also ask
+the chat to set the on-device prompt helper, turn enhancement on or off
+and toggle local result checks for Image mode. Server access still
+requires a separate decision.
+
 ### Edit or refine a picture
 
 - **Use as reference** below a picture opens image mode and keeps your draft.
@@ -326,8 +367,15 @@ chat with those defaults. Turn **Image** off to return to chat.
   **This chat → Change** slider allow larger changes.
 - **This chat → Steps** adjusts sampling from 1 to 60 on supported presets.
   More steps take longer. **Reset** restores the preset's step count.
-- **Stop** cancels this picture and returns your prompt. **Try again** reuses
-  the rendered prompt with a fresh seed, skipping enhancement.
+- **Stop** cancels this picture and returns your prompt. The **Try again**
+  button reuses the rendered prompt and its settings with a fresh seed,
+  skipping enhancement.
+- To try the **current controls**, adjust them in **This chat** and type
+  “try again” in Image mode. WI reuses the previous picture's description
+  in this chat. “Try again with more fog” adds a change to that description.
+  Use **Preview** to inspect the prompt when enhancement is on. If the
+  last turn has no usable picture, select a thumbnail or describe the
+  scene again. Attach any needed reference yourself.
 - Select a thumbnail above the input to restore its available settings
   and the words used for rendering. WI skips enhancement when you reuse
   that prompt unchanged. **Alt+Left** and **Alt+Right** move between
@@ -336,9 +384,14 @@ chat with those defaults. Turn **Image** off to return to chat.
 
 ### Review a chat request
 
-Turn **Image** off and describe the picture in chat. To see the model's
-prompt first, enable **Review picture prompts** in the approvals menu.
-This setting applies across chats.
+Turn **Image** off and describe the picture in chat. You can ask for a
+model, shape or style by name, such as “Use FLUX.1 Dev and the Waterscape
+style for an ultrawide wallpaper of a lighthouse in fog.” WI asks the
+chat model to [check presets and compatible styles](TOOLS.md#models)
+and explain its choice before rendering.
+
+To see what the model actually requested, enable **Review picture prompts**
+in the approvals menu. This setting applies across chats.
 In Smart and Auto, the card lets you change the prompt, preset or shape
 before **Make it**, or choose **Deny**. If you change the request, WI
 declines the original tool call and renders your version without enhancement
@@ -353,7 +406,7 @@ Read-only tools that the engine already allows keep working in every mode.
 | Setting | What runs without a card |
 |---|---|
 | **Ask every time** | Nothing that needs approval. Selecting this clears remembered grants. |
-| **Smart** (default) | Pictures in any chat. In the visible chat, focus or move windows and switch workspaces. |
+| **Smart** (default) | Pictures and validated changes to a chat's image settings. In the visible chat, focus or move windows and switch workspaces. |
 | **Auto** | Smart actions in all chats, even when the window is hidden, plus validated local sandbox work with model-only network access. |
 | **Allow everything in this conversation** | A broader grant for this chat until the app exits. It can skip picture review and approve other open requests. The exceptions below still apply. |
 
@@ -388,7 +441,9 @@ controls always require a decision.** Only the **Send to** button confirms
 a remote task. Smart and Auto also ask about unknown or malformed requests.
 
 - **Review picture prompts** lets you edit or deny a chat tool's image request.
-  A prompt you are editing stays open when you switch to Auto.
+  It applies when generating. Choose **Ask every time** to review changes
+  to the chat's image settings too. A prompt you are editing stays open
+  when you switch to Auto.
 - **Always in this chat** on a card remembers that action category until
   the app exits. It is offered for pictures and window actions.
   **Ask next time** on an automatic receipt returns to Ask every time.

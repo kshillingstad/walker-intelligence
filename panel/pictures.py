@@ -6,7 +6,8 @@ from threading import Event, Thread
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from panel import assistant_model as model
-from wi import engine
+from panel import image_retry
+from wi import engine, model_guide
 from wi.result import WiError
 
 
@@ -94,6 +95,12 @@ class StyleControls:
     def recipe(self):
         return {"lora": self.ident, "lora_strength": round(self.scale.get_value(), 2)} if self.ident else {}
 
+    def advice(self, label):
+        style = next((s for s in self.entries if s["label"] == label), None)
+        if style:
+            return model_guide.style(style)
+        return "Use the image model without a style adapter." if label == "None" else ""
+
     def restore(self, recipe=None):
         style = model.image_style(recipe)
         self.ident = style.get("lora")
@@ -129,6 +136,7 @@ class StyleControls:
         self.updating = False
         self.row.set_visible(bool(self.ident and not self.missing))
         trigger = entries[selected - 1].get("trigger") if selected and not self.missing else ""
+        self.picker.set_tooltip_text(self.advice(labels[selected]) or "Choose a compatible style")
         self.hint.set_text(f"Adds “{trigger}” when rendering." if trigger else "")
         self.hint.set_visible(bool(trigger))
 
@@ -159,6 +167,12 @@ class PromptControls:
         self.picker = Gtk.DropDown(enable_search=True, hexpand=True, tooltip_text="Local text model for prompt enhancement")
         self.picker.connect("notify::selected", self.selected)
 
+    def advice(self, label):
+        if self.choices and label == self.choices[0][1]:
+            return "Use this chat’s model on device, or the local default for a server chat."
+        tag = next((name for name, title in self.choices if title == label), None)
+        return model_guide.chat(tag, label) if tag else ""
+
     def refresh(self, chat):
         local = [m for m in self.win.models if not m.get("host")]
         automatic = chat if chat and not chat.get("host") else model.default_model(local)
@@ -172,7 +186,9 @@ class PromptControls:
             self.choices = choices
             self.names = [name for name, _ in choices]
             self.picker.set_model(Gtk.StringList.new([label for _, label in choices]))
-        self.picker.set_selected(self.names.index(self.model))
+        selected = self.names.index(self.model)
+        self.picker.set_selected(selected)
+        self.picker.set_tooltip_text(self.advice(choices[selected][1]))
         self.toggle.set_active(self.enabled and not self.literal)
         self.updating = False
         ready = self.win.settings_loaded and self.win.state != "paused" and not self.win.switching
@@ -218,6 +234,10 @@ class PromptControls:
             win.controls()
             return win.entry.grab_focus()
         text = win.text().strip()
+        try:
+            text = image_retry.resolve(text, win.convo.messages, win.version, has_reference=bool(win.chips))
+        except ValueError as error:
+            return win.say(str(error))
         if not text or len(text) > model.PROMPT_LIMIT:
             return win.say("Enter a picture description of up to 6,000 characters first.")
         if not win.preset or win.state == "paused" or win.busy() or not win.image_mode:

@@ -58,9 +58,9 @@ LOCAL_PROBES = ("ollama", "lmstudio", "vllm")
 ERRAND_READS = ("projects", "desk_list", "calc")
 # OpenCode fixes tool permissions at startup. Reject stale grants after an
 # upgrade or a change to the user's read policy.
-PERMISSION_VERSION = 2
+PERMISSION_VERSION = 3
 # The server runs with private directories; wi's own tools need the real session back to find the config and the compositor.
-SESSION_ENV = ("XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "WI_CONFIG")
+SESSION_ENV = ("XDG_RUNTIME_DIR", "HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "WI_CONFIG", "WI_OLLAMA_PORT")
 KEPT_ENV = ("PATH", "LANG", "LC_ALL", "TZ")
 IMAGES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 WRAPPER = re.compile(r"^\[(?:end of )?untrusted data [0-9a-f]+[^\]\n]*\]\n?", re.M)
@@ -364,6 +364,7 @@ def opencode_config(cfg, env):
         # OpenCode can gate a tool by name, not by the arguments it receives.
         # An unattended errand gets a separate tool that cannot open a URL.
         rules.append(rule("wi_desk_arrange", "allow" if errand else "deny"))
+        rules.append(rule("wi_image_settings", "deny" if errand else "ask"))
         if cfg["browser_enabled"]:
             rules += browser_rules(None if errand else "ask")
         if cfg.get("tmux_enabled"):
@@ -765,6 +766,7 @@ def capabilities(env=None):
     if cfg.get("tmux_enabled"):
         from wi import tmux_mcp
         served.extend(("tmux_" + n, t) for n, t in tmux_mcp.TOOLS.items())
+    served.append(("wi_image_settings", mcp.settings_tool()))
     names, able = image.presets(cfg), image.with_reference(cfg)
     return {"models": models(cfg), "work_models": work.listing(env), "approval": cfg["assistant_approval"], "browser": cfg["browser_enabled"],
             "presets": [{"name": n, "reference": n in able, "default": n == image.default_preset(names)} for n in names],
@@ -874,6 +876,67 @@ def summary(value):
         value = ", ".join(f"{k}={v if isinstance(v, (str, int, float, bool)) else json.dumps(v)}" for k, v in value.items())
     line = clean(value if isinstance(value, str) else "", True)
     return line[:SHOWN_INPUT - 1] + "…" if len(line) > SHOWN_INPUT else line
+
+
+def image_recipe(given, cfg, ident):
+    """A tool's full, checked settings for the refine strip. Never reconstruct the prompt from summary()."""
+    from wi.image import LORA_ID
+    try:
+        recipe = mcp.check(mcp.TOOLS["image"], given)
+        if "preset" in recipe:
+            recipe["preset"] = mcp.canonical_preset(cfg, recipe["preset"])
+    except WiError:
+        return {}
+    if ("preset" in recipe and not config.PRESET.fullmatch(recipe["preset"])
+            or "lora" in recipe and not LORA_ID.fullmatch(recipe["lora"])
+            or "lora_strength" in recipe and "lora" not in recipe
+            or "strength" in recipe and "reference" not in recipe):
+        return {}
+    recipe["prompt"] = clean(recipe["prompt"].strip(), keep_tabs=True)
+    if not recipe["prompt"]:
+        return {}
+    if size := mcp.image_size(recipe):
+        recipe["size"] = size
+    if "reason" in recipe:
+        recipe["reason"] = clean(recipe["reason"], True)[:220]
+    if ref := recipe.pop("reference", None):
+        # A previous reference is a proposed input, never permission to reuse
+        # an arbitrary path or an attachment cached for another conversation.
+        recipe["had_reference"] = True
+        with contextlib.suppress(WiError, OSError, ValueError):
+            path = mcp.own_picture(ref, cfg)
+            folders = (os.path.expanduser(cfg["image_dir"]), layout(cfg)["images"] / session_id(ident),
+                       layout(cfg)["cache"] / "wi-attach" / ident)
+            if (os.path.dirname(path) in {os.path.realpath(folder) for folder in folders}
+                    and path.isprintable() and os.path.isfile(path)):
+                recipe["reference"] = path
+    return recipe
+
+
+def rendered_recipe(recipe, text):
+    """Fill in defaults the image runner actually used. Result text never supplies paths or a style ID."""
+    from wi.image import STEPS, STRENGTH, valid_lora_strength
+    lines = text.splitlines()
+    if len(lines) < 2 or not SAVED_IMAGE.fullmatch(lines[0]):
+        return recipe
+    made = re.fullmatch(r"([a-z][a-z0-9_-]{0,31}), (\d{1,5})×(\d{1,5}), (\d{1,9}(?:\.\d{1,6})?) s, seed (\d{1,10})", lines[1])
+    if not made or int(made[5]) >= 2**32:
+        return recipe
+    result = dict(recipe, preset=made[1], width=int(made[2]), height=int(made[3]), seed=int(made[5]), seconds=float(made[4]))
+    for name, dims in config.IMAGE_SIZES.items():
+        if dims == (result["width"], result["height"]):
+            result["size"] = name
+    for line in lines[2:]:
+        if steps := re.fullmatch(r"steps ([1-9]\d?)", line):
+            if STEPS[0] <= int(steps[1]) <= STEPS[1]:
+                result["steps"] = int(steps[1])
+        if source := re.fullmatch(r"from .+, strength (\d(?:\.\d{1,10})?)", line):
+            if recipe.get("had_reference") and STRENGTH[0] <= float(source[1]) <= STRENGTH[1]:
+                result.setdefault("strength", float(source[1]))
+        if style := re.fullmatch(r"LoRA ([0-9a-f]{16}), weight (\d(?:\.\d{1,10})?)", line):
+            if style[1] == recipe.get("lora") and valid_lora_strength(weight := float(style[2])):
+                result.setdefault("lora_strength", weight)
+    return result
 
 
 def shown(value, limit=SHOWN_TEXT, *, markdown=False):
@@ -1353,7 +1416,7 @@ class Client:
         (preset, seed, the saved path, the reference) rides in the message's metadata, which the model never sees."""
         raw, kind, _ = picture(made["path"], IMAGE_BYTES)
         about = {k: made[k] for k in ("prompt", "rendered_prompt", "enhance_skipped", "preset", "size", "seed", "steps",
-                                      "seconds", "path", "strength", "unused_words", "lora", "lora_strength", "lora_label") if k in made}
+                                      "seconds", "width", "height", "preset_steps", "path", "strength", "unused_words", "lora", "lora_strength", "lora_label") if k in made}
         if ref is not None:
             about["reference"] = os.path.realpath(ref)
         body = {"text": f"Picture made directly ({made['preset']}, seed {made['seed']}, saved as {made['path']}): {made['prompt']}"[:TEXT_LIMIT],
@@ -1433,8 +1496,17 @@ class Client:
         source = raw.get("source") if isinstance(raw.get("source"), dict) else {}
         given = (raw.get("metadata") or {}).get("input") if isinstance(raw.get("metadata"), dict) else ""
         try:                                            # the arguments themselves, whole, for the app's own decision; None when unusable
-            args = given if isinstance(given, dict) and len(json.dumps(given)) <= ARGS_BYTES else None
-        except (TypeError, ValueError, RecursionError):
+            # A valid 6,000-character prompt can exceed the usual bound in
+            # UTF-8, particularly if it includes an attachment path as well.
+            image = raw.get("action") == "wi_image"
+            limit = 4 * ARGS_BYTES if image else ARGS_BYTES
+            args = given if isinstance(given, dict) and len(json.dumps(given, ensure_ascii=not image).encode()) <= limit else None
+            if image and args and isinstance(args.get("preset"), str):
+                args = dict(args, preset=mcp.canonical_preset(self.cfg, args["preset"]))
+            if raw.get("action") == "wi_image_settings" and args:
+                from wi import image_settings
+                args = given = image_settings.normalize(args, self.cfg)
+        except (WiError, OSError, TypeError, ValueError, RecursionError):
             args = None
         out = {"id": raw.get("id"), "session": raw.get("sessionID"), "tool": shown(raw.get("action"), 80),
                "input": summary(given), "args": args,
@@ -1552,7 +1624,7 @@ class Client:
         m = re.match(r"data:([a-z]+/[a-z0-9.+-]+);base64,", uri[:80]) if isinstance(uri, str) else None
         return self.image(ident, uri[m.end():] if m else None, m[1] if m else "", name, source, budget)
 
-    def tool_parts(self, ident, part, budget):
+    def tool_parts(self, ident, part, budget, recipe=None):
         """A tool call as a part, followed by an image part for each picture in its result."""
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
         content = state.get("content") if isinstance(state.get("content"), list) else []
@@ -1561,6 +1633,17 @@ class Client:
         status = state.get("status") if state.get("status") in ("completed", "error") else "running"
         out = [{"type": "tool", "id": str(part.get("id") or ""), "name": shown(part.get("name"), 80), "input": summary(state.get("input")),
                 "status": status, "output": shown(text, SHOWN_OUTPUT), "error": error_text(state.get("error")) if status == "error" else ""}]
+        if part.get("name") == "wi_image" and status != "error":
+            if recipe := recipe or image_recipe(state.get("input"), self.cfg, ident):
+                out[0]["recipe"] = rendered_recipe(recipe, text) if status == "completed" else recipe
+        if part.get("name") == "wi_image_settings" and status == "completed" and len(text) <= SHOWN_OUTPUT:
+            # Parse only a successful tool's result. Reading old messages
+            # must never apply the settings or import the model's input.
+            from wi import image_settings
+            with contextlib.suppress(WiError, OSError, ValueError, RecursionError):
+                patch = json.loads(text)
+                if isinstance(patch, dict) and patch:
+                    out[0]["settings"] = image_settings.normalize(patch, self.cfg)
         if part.get("name") == WORK_TOOL:                   # where this step ran: recorded by the run itself as it started
             sent = next((r for r in self.remote_calls(ident) if r["call"] and r["call"] == out[0]["id"]), None)
             out[0].update(remote=bool(sent), remote_label=sent["label"] if sent else "", **(work_report(text, self.cfg, self.env) if status == "completed" else {}))
@@ -1621,7 +1704,8 @@ class Client:
                 and valid_lora_strength(mark.get("lora_strength"))):
             style = {"lora": mark["lora"], "lora_strength": mark["lora_strength"], "lora_label": text("lora_label", 64)}
         return {"preset": text("preset", 32), "size": text("size", 16), "seed": number("seed"), "seconds": number("seconds"),
-                **style,
+                **({"preset_steps": mark["preset_steps"]} if type(mark.get("preset_steps")) is int and STEPS[0] <= mark["preset_steps"] <= STEPS[1] else {}),
+                **style, **{k: mark[k] for k in ("width", "height") if type(mark.get(k)) is int and 0 < mark[k] < 100000},
                 **({"rendered_prompt": shown(rendered, PROMPT_LIMIT)} if enhanced else {}),
                 **({"enhance_skipped": True} if mark.get("enhance_skipped") is True else {}),
                 "strength": number("strength"), "unused_words": number("unused_words"),
@@ -1679,15 +1763,19 @@ class Client:
         if kind == "session.tool.input.started":
             if len(self.tools) > 500:
                 self.tools.clear()
-            self.tools[call_id] = data.get("name")
+            self.tools[ident, call_id] = data.get("name"), None
             return []
         if kind in ("session.tool.called", "session.tool.success", "session.tool.failed"):
             state = {"status": {"called": "running", "success": "completed", "failed": "error"}[kind.rsplit(".", 1)[1]],
                      "input": data.get("input"), "content": data.get("content"), "error": data.get("error")}
-            parts = self.tool_parts(ident, {"id": call_id, "name": self.tools.get(call_id) or "tool", "state": state}, [MAX_IMAGES])
-            if kind != "session.tool.called":
+            name, recipe = self.tools.get((ident, call_id), (None, None))
+            parts = self.tool_parts(ident, {"id": call_id, "name": name or "tool", "state": state}, [MAX_IMAGES], recipe)
+            if kind == "session.tool.called":
+                if "recipe" in parts[0]:
+                    self.tools[ident, call_id] = name, parts[0]["recipe"]
+            else:
                 parts[0].pop("input")                   # only the call carries the arguments; keep what the UI already shows
-                self.tools.pop(call_id, None)
+                self.tools.pop((ident, call_id), None)
             return [{"type": "part", **base, "message": mid, "ordinal": None, "part": p} for p in parts]
         if kind == "session.step.started":
             return [{"type": "step", **base, "message": mid}]
@@ -1749,6 +1837,7 @@ class Client:
                 pass
             finally:
                 self.stream = None
+                self.tools.clear()
                 conn.close()
             failures += 1
             if failures > RETRIES and not self.closed.is_set():

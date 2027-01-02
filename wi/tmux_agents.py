@@ -1,7 +1,7 @@
 """Read-only activity for local tmux coding CLIs, including manually opened ones.
 
-Activity never captures a pane, reads a prompt or writes to an agent. Only a
-terminal bell signals attention. An open TUI may be waiting or working.
+Activity never captures a pane, reads a prompt or writes to an agent.
+Terminal signals are advisory. An open TUI may be waiting or working.
 """
 import fcntl
 import json
@@ -99,7 +99,7 @@ def track(row, provider, env=None):
         pass  # Don't ask the user to repeat a command which has already started.
 
 
-def _rows(env):
+def _rows(env, *, signals=False):
     cfg = config.managed(env)
     if not cfg["tmux_enabled"] or config.paused(cfg):
         return
@@ -108,11 +108,17 @@ def _rows(env):
     discover = cfg["tmux_discover_agents"]
     if not (records or discover):
         return
-    raw = tmux._call("list-panes", "-a", "-F", _FORMAT, env=env, missing_ok=True, timeout=0.35)
+    fmt = _FORMAT
+    if signals:
+        from wi import agent_signals
+        fmt += "\t" + agent_signals.FORMAT + "\t" + agent_signals.OPENCODE_FORMAT
+    raw = tmux._call("list-panes", "-a", "-F", fmt, env=env, missing_ok=True, timeout=0.35)
     servers = {}
     panes = {}
     for line in raw.decode("ascii", "replace").splitlines():
         fields = line.split("\t")
+        opencode = fields.pop() if signals and len(fields) == len(_FIELDS) + 2 else ""
+        hint = fields.pop() if signals and len(fields) == len(_FIELDS) + 1 else ""
         if len(fields) != len(_FIELDS):
             continue
         server, session, created, window, index, pane, pid, bell, dead, status, ended = fields
@@ -146,20 +152,26 @@ def _rows(env):
         panes[pane] = {"provider": provider, "ref": ref, "session": session, "window": window,
                        "index": int(index), "pane": pane, "pid": int(pid), "state": state,
                        "exit": code, "manual": ref not in records}
+        if signals and dead == "0":
+            hint = hint if hint in ("waiting", "working", "idle") else ""
+            turn = agent_signals.signal(dict(panes[pane], hint=hint, opencode=opencode), env)
+            if turn in ("waiting", "working", "done") and (state == "open" or turn != "working"):
+                panes[pane]["state"] = turn
     yield from panes.values()
 
 
-def snapshot(env=None):
+def snapshot(env=None, *, signals=False):
     """Share one metadata poll between the bar and its process list."""
     try:
-        rows = list(_rows(env))
+        rows = list(_rows(env, signals=signals))
     except (OSError, WiError):
         return []
-    return sorted(rows, key=lambda row: ("alert", "failed", "open", "exited").index(row["state"]))[:LIMIT]
+    order = ("waiting", "alert", "failed", "done", "working", "open", "exited")
+    return sorted(rows, key=lambda row: order.index(row["state"]))[:LIMIT]
 
 
-def activity(env=None):
-    return [{k: v for k, v in row.items() if k not in ("pid", "window")} for row in snapshot(env)]
+def activity(env=None, *, signals=False):
+    return [{k: v for k, v in row.items() if k not in ("pid", "window")} for row in snapshot(env, signals=signals)]
 
 
 def resolve(ref, env=None):

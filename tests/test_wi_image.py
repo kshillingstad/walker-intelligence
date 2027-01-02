@@ -647,6 +647,7 @@ class Runner(RunnerCase):
             self.assertEqual((made["steps"], recipe["steps"]), (steps, steps))
         regular = image.generate("a fox", env=self.env)
         self.assertNotIn("steps", regular)
+        self.assertEqual(regular["preset_steps"], 4)
         self.assertEqual(self.calls()[-1]["argv"][2:5], ["--steps=4", "--offload-to-cpu", "-p"])
 
     def test_invalid_or_unsupported_step_counts_do_not_start_a_run(self):
@@ -698,8 +699,8 @@ class Runner(RunnerCase):
         self.assertEqual([stat.S_IMODE(p.stat().st_mode) for p in (self.dir, path, path.with_suffix(".json"))], [0o700, 0o600, 0o600])
         side = json.loads(path.with_suffix(".json").read_text())
         self.assertEqual(side, {"prompt": HOSTILE, "preset": "quality", "size": "square", "seed": 77, "seconds": side["seconds"],
-                                "backend": "runner", "models": ["dev.gguf", "t5.gguf"]})
-        self.assertEqual(set(out), {"path", "prompt", "preset", "size", "width", "height", "seed", "seconds", "retried"})
+                                "backend": "runner", "preset_steps": 20, "models": ["dev.gguf", "t5.gguf"]})
+        self.assertEqual(set(out), {"path", "prompt", "preset", "size", "width", "height", "seed", "seconds", "retried", "preset_steps"})
         self.assertEqual((out["seed"], out["retried"], out["width"]), (77, False, 1024))
         self.assertEqual(steps, ["Loading the model…", "Step 1 of 4", "Step 2 of 4", "Step 3 of 4", "Step 4 of 4", "Decoding…"])
 

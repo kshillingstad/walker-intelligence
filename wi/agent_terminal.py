@@ -12,6 +12,7 @@ from wi import asks, bar_processes, config, desk, logs, tmux, tmux_agents
 from wi.result import UNAVAILABLE, USAGE, WiError
 
 SESSION = "wi-agents"
+SESSION_MATCH = "#{m/r:^" + SESSION + "(-([2-9]|[1-9][0-9]+))?$,#{session_name}}"
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -89,6 +90,9 @@ def _exec(program, device, inode, *args):
                    "set-option", "-pF", "-t", pane, "@wi_launch_pid", "#{pane_pid}", env=env)
         here = os.stat(".")
         if (here.st_dev, here.st_ino) == (int(device), int(inode)):
+            if os.path.basename(program) == "opencode":
+                from wi import opencode_signal
+                opencode_signal.configure(env)
             os.execve(program, [program, *args], env)
     except (WiError, OSError):
         pass
@@ -98,6 +102,23 @@ def _exec(program, device, inode, *args):
 def start_agent(provider, directory, env=None):
     """A deliberate GUI action. Return a fresh activity reference for open_agent()."""
     return _start(provider, directory, os.environ if env is None else env)
+
+
+def _next_session(env):
+    # tmux shares the selected window between all clients of a session.
+    # Independent agent windows need their own sessions to keep keyboard
+    # input and terminal sizes separate, including when tiled side by side.
+    raw = tmux._call("list-sessions", "-f", SESSION_MATCH, "-F",
+                     "#{session_name}:#{==:#{@wi_agents},1}", env=env, missing_ok=True)
+    used = dict(line.split(":") for line in raw.decode("ascii").splitlines())
+    if SESSION not in used:
+        return SESSION
+    if used[SESSION] != "1":
+        raise WiError("tmux_conflict", f"The tmux session {SESSION} already exists outside WI.")
+    number = 2
+    while f"{SESSION}-{number}" in used:
+        number += 1
+    return f"{SESSION}-{number}"
 
 
 def _start(provider, directory, env, *, resume=None, key=None):
@@ -140,25 +161,18 @@ def _start(provider, directory, env, *, resume=None, key=None):
                 raise WiError("session_profile", "Choose an absolute local CLI profile folder.")
             args[:0] = ["-e", f"{name}={path.rstrip('/')}/"]
         args.extend(["resume" if provider == "codex" else "--resume", resume])
-    found = tmux._call("list-sessions", "-f", "#{==:#{session_name}," + SESSION + "}", "-F",
-                       "#{session_id}:#{@wi_agents}", env=clean, missing_ok=True)
-    if found:
-        if not (match := re.fullmatch(rb"(\$[0-9]+):1\n", found)):
-            raise WiError("tmux_conflict", f"The tmux session {SESSION} already exists outside WI.")
-        target = tmux._call("new-window", "-dP", "-t", match[1].decode() + ":", *args, env=clean)
-    else:
-        # Only this action can create a tmux server. Never attach to an
-        # existing namesake if another process wins the creation race.
-        try:
-            target = subprocess.run(["tmux", "new-session", "-dP", "-s", SESSION, *args, ";",
-                                     "set-option", "-t", SESSION, "@wi_agents", "1"],
-                                    env=clean, stdin=subprocess.DEVNULL, capture_output=True,
-                                    check=True, timeout=5).stdout
-        except (OSError, subprocess.SubprocessError):
-            raise WiError("tmux_start", "Could not create the agent session. Check tmux before retrying.") from None
+    session = _next_session(clean)
+    # Never attach to a namesake if another process wins the creation race.
+    try:
+        target = subprocess.run(["tmux", "new-session", "-dP", "-s", session, *args, ";",
+                                 "set-option", "-t", "=" + session + ":", "@wi_agents", "1"],
+                                env=clean, stdin=subprocess.DEVNULL, capture_output=True,
+                                check=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise WiError("tmux_start", "Could not create the agent session. Check tmux before retrying.") from None
     pane = target.decode("ascii", "replace").strip()
     for row in tmux.panes(clean):
-        if row["pane"] == pane and row["name"] == SESSION:
+        if row["pane"] == pane and row["name"] == session:
             if key:
                 tmux._call("set-option", "-pt", pane, "@wi_resume", key, env=clean)
             tmux_agents.track(row, provider, env)

@@ -362,8 +362,9 @@ class FakeEngine:
         self.focus, self.stop_on_pause, self.elsewhere, self.ends, self.recording, self.note = False, 0.0, None, None, None, ""
         self.named = None
         self.agents_enabled = False
-        self.agents = [{"title": "Claude Code", "detail": "Session 1 · Window 3 · %4", "state": "alert", "ref": "%4:" + "a" * 16},
-                       {"title": "Codex", "detail": "Session 2 · Window 1 · %7", "state": "open", "ref": "%7:" + "c" * 16}]
+        self.archived_agents = set()
+        self.agents = [{"title": "Claude Code", "detail": "Session 1 · Window 3 · %4", "state": "waiting", "ref": "%4:" + "a" * 16},
+                       {"title": "Codex", "detail": "Session 2 · Window 1 · %7", "state": "working", "ref": "%7:" + "c" * 16}]
         self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None,
                               "image_enhance": True, "prompt_model": None}
         PLACES.update(work=str(self.folder / "wi-work"), pictures=str(self.folder))
@@ -382,6 +383,9 @@ class FakeEngine:
     def open_agent(self, ref):
         self.heard.append(("open-agent", ref))
 
+    def attach_agent(self, ref):
+        self.heard.append(("open-agent", ref))
+
     def agent_projects(self):
         return [("example", "/work/example"), ("website", "/work/website")]
 
@@ -391,7 +395,7 @@ class FakeEngine:
 
     def agent_sessions(self):
         self.heard.append("saved-agents")
-        return [
+        sessions = [
             dict(provider="codex", title="Fix the preview build", directory="/work/website",
                  id="00000001-1234-4000-8000-000000000001", updated=1766085600),
             dict(provider="claude", title="Plan the desktop release", directory="/work/example",
@@ -399,6 +403,11 @@ class FakeEngine:
             dict(provider="codex", title="Add keyboard shortcuts", directory="/work/example",
                  id="00000003-1234-4000-8000-000000000003", updated=1765770000),
         ]
+        return [s for s in sessions if (s["provider"], s["id"], s["directory"]) not in self.archived_agents]
+
+    def archive_agent(self, provider, ident, directory):
+        self.heard.append(("archive-agent", provider, ident, directory))
+        self.archived_agents.add((provider, ident, directory))
 
     def resume_agent(self, provider, ident, directory):
         self.heard.append(("resume-agent", provider, ident, directory))

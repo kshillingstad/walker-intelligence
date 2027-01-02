@@ -16,8 +16,8 @@ import time
 import unicodedata
 from urllib.parse import urlsplit
 
-from panel import theme
-from wi import config, engine, mcp
+from panel import image_chat, image_details, theme
+from wi import config, engine, mcp, model_preferences
 from wi import work as work_limits
 from wi.render import clean
 from wi.result import WiError
@@ -116,10 +116,10 @@ def agent_rows(items):
                 or not isinstance(session, str) or not re.fullmatch(r"\$[0-9]{1,20}", session)
                 or type(index) is not int or not 0 <= index < 2**31
                 or not isinstance(provider, str) or provider not in tmux_agents.NAMES
-                or state not in ("open", "alert", "failed", "exited")):
+                or state not in ("open", "alert", "failed", "exited", "waiting", "working", "done")):
             continue
         seen.add(ref)
-        out.append({"ref": ref, "title": tmux_agents.NAMES[provider], "state": state,
+        out.append({"ref": ref, "title": tmux_agents.NAMES[provider], "state": state, **({"external": True} if item.get("manual") else {}),
                     "detail": f"Session {session[1:]} · Window {index} · {item['pane']}"})
     return out
 
@@ -136,7 +136,11 @@ def neighbour(sessions, current, step):
 
 def label_text(m):
     """A model's name for a button, a tag or a note: its label (a configuration value, cleaned like any other text)."""
-    return one_line(m.get("label") or m.get("model_label") or m.get("name") or m.get("model"), LABEL) or "Model"
+    raw = m.get("label") or m.get("model_label") or m.get("name") or m.get("model")
+    # Old chat records can still carry the raw model tag after a picker rename.
+    if isinstance(raw, str) and len(raw) <= 80:
+        raw = model_preferences.default_label(raw)
+    return one_line(raw, LABEL) or "Model"
 
 
 def default_model(models):
@@ -356,6 +360,8 @@ def tool_label(name, args="", status="completed", error=""):
         text = ("Looked at " if done else "Looking at ") + (given.get("what") or "the desktop")
     elif short == "query":
         text = ("Ran query " if done else "Running query ") + (given.get("operation") or "")
+    elif short == "models":
+        text = "Listed local models" if done else "Listing local models"
     elif short == "memory_search":
         text = ("Searched memory" if done else "Searching memory") + (f" for “{given['query']}”" if given.get("query") else "")
     elif short == "tmux_list":
@@ -370,6 +376,8 @@ def tool_label(name, args="", status="completed", error=""):
         text = "Looked up projects" if done else "Looking up projects"
     elif short == "desk_act":
         text = ("Changed the desktop: " if done else "Changing the desktop: ") + (given.get("action") or "")
+    elif short == "image_settings":
+        text = "Updated this chat’s image settings" if done else "Updating this chat’s image settings"
     elif short == "image":
         text = "Made an image" if done else "Making an image"
     elif short == "work":
@@ -498,6 +506,8 @@ def permission_text(p, page=""):
                 + "".join(f" to {k} {given[k]}" for k in ("workspace", "monitor") if given.get(k)),
                 "open": page_words(args)}.get(action)
         return one_line(what or f"Change the desktop: {args}", 300)
+    if tool == "wi_image_settings":
+        return "Change image settings for this chat" + (f" · {args}" if args else "")
     if tool == "wi_image":
         return one_line("Make an image" + (f": {given['prompt']}" if given.get("prompt") else ""), 300)
     return one_line(f"Use the tool {tool}" + (f" with {args}" if args else ""), 300)
@@ -687,9 +697,19 @@ def request_class(tool, args, work=None):
                 return ("open.web" if web_host(given["url"]) else "open.other"), False
             if "tab" not in args and given == args:
                 return "browser.read", False
+        if tool == "wi_image_settings":
+            given = mcp.check(mcp.settings_tool(), args)
+            if (not given or given != args or given == {"reset": False}
+                    or "preset" in given and not config.PRESET.fullmatch(given["preset"])
+                    or ("steps" in given or given.get("lora", "none") != "none") and "preset" not in given
+                    or "lora_strength" in given and given.get("lora", "none") == "none"):
+                return None, False
+            return "image.settings", True
         if tool == "wi_image":
             given = mcp.check(mcp.TOOLS["image"], args)
-            if "strength" in given and "reference" not in given:
+            if ("strength" in given and "reference" not in given
+                    or "preset" in given and not config.PRESET.fullmatch(given["preset"])
+                    or "lora_strength" in given and "lora" not in given):
                 return None, False
             return "image", True
         if tool == "wi_desk_act":
@@ -774,6 +794,8 @@ def done_text(p):
     args = p.get("args") if isinstance(p.get("args"), dict) else {}
     word = lambda key: one_line(str(args.get(key) or ""), 60)
     where = "".join(f" to {k} {word(k)}" for k in ("workspace", "monitor") if args.get(k))
+    if kind == "image.settings":
+        return "changed this chat’s image settings"
     if kind == "image":
         return "made an image"
     if kind == "work.local":
@@ -849,7 +871,6 @@ def write_approval(env, mode):
 VERDICTS = {"match": "Matches the request", "partial": "Partly matches", "mismatch": "Does not match", "checking": "Checking the picture…",
             "unchecked": "Not checked", "failed": "Could not check"}
 CAPTION = re.compile(r"([a-z][a-z0-9_-]{0,31}), \d+×\d+, [\d.]+ s, seed (\d{1,10})")
-TOOL_PROMPT = re.compile(r"\bprompt=(.*?)(?:, (?:preset|size|reference|strength)=.*)?")
 PICTURES = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
 
@@ -903,6 +924,26 @@ def image_style(recipe):
     return {}
 
 
+def missing_image_options(args, choices):
+    """A model may omit controls it was asked to honor. Prefill a review, never mutate a tool call."""
+    if not choices or not isinstance(args, dict):
+        return {}
+    missing = {key: choices[key] for key in ("size", "seed") if key not in args and key in choices}
+    if not choices.get("preset") or args.get("preset", choices["preset"]) != choices["preset"]:
+        return missing
+    if args.get("reference") and "preset" not in args:
+        return missing  # let the editor use its reference-compatible default
+    if "preset" not in args:
+        missing["preset"] = choices["preset"]
+    if "steps" in choices and "steps" not in args:
+        missing["steps"] = choices["steps"]
+    if "lora" not in args:
+        missing.update(image_style(choices))
+    elif args["lora"] == choices.get("lora") and "lora_strength" not in args and "lora_strength" in choices:
+        missing["lora_strength"] = choices["lora_strength"]
+    return missing
+
+
 def preset_labels(presets):
     """Display labels in preset order. Only the original names go to the image program."""
     labels = presets.get("labels", {})
@@ -918,7 +959,7 @@ def image_preset(presets, name, *, reference=False, strength=None):
 COMFY = True        # offer "Open ComfyUI" on tool pictures; the real backend turns it off when images come from the one-shot runner
 
 
-def view_items(messages, permissions=(), running=False, session=None, models=(), working="", stronger=None, copy_actions=False):
+def view_items(messages, permissions=(), running=False, session=None, models=(), working="", stronger=None, copy_actions=False, presets=None):
     """The conversation as the flat list the window draws, each item keyed so its widget survives an update.
 
     Kinds: user {text, images, docs}, text, thought, tool {label, input, output, status}, work (a tool step of the work
@@ -966,8 +1007,12 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
         elif kind == "tmux.build":
             item["tmux"] = tmux_target(p)
         elif kind == "image":                               # the words it would use, for the user to change before it is made
-            item["image"] = {"prompt": plain(args.get("prompt")).strip()[:PROMPT_LIMIT], "preset": one_line(args.get("preset"), 32),
-                             "size": args.get("size") if args.get("size") in shape_names()[1:] else "", "reference": bool((args.get("reference") or "").strip())}
+            args = {**args, **p.get("overrides", {})}
+            item["image"] = {"prompt": plain(args.get("prompt")).strip()[:PROMPT_LIMIT], "preset": one_line(args.get("preset"), 80),
+                             "size": mcp.image_size(args) or "", "reference": bool((args.get("reference") or "").strip()),
+                             **{k: args[k] for k in ("reason", "steps", "seed", "lora", "lora_strength") if k in args}}
+            if p.get("overrides"):
+                item["image"]["overrides"] = True
             if isinstance(args.get("strength"), (int, float)):
                 item["image"]["strength"] = args["strength"]
         return item
@@ -979,7 +1024,7 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
     for n, m in enumerate(messages):
         mid, parts = m.get("key") or m.get("id") or f"m{n}", m.get("parts") or []
         words = "\n".join(p.get("text") or "" for p in parts if p.get("type") == "text")
-        count = {}
+        count, recipe, details = {}, {}, ""
 
         def key_of(kind):
             count[kind] = count.get(kind, 0) + 1
@@ -1001,6 +1046,9 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                     path = direct.get("path") or shown[0].get("path")
                     made = picture({**shown[0], "path": path}, f"{mid}:made", caption=caption_of(direct),
                                    saved=direct.get("path") or "", cache=shown[0].get("path") or "")
+                    if presets is not None:
+                        brief, details = image_details.describe(direct, presets)
+                        made.update(caption=brief or made["caption"], details=details, prompt=plain(words))
                     if direct.get("rendered_prompt"):
                         made["rendered_prompt"] = plain(direct["rendered_prompt"])
                     out.append(made)
@@ -1044,6 +1092,20 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                             "label": "Waiting for your answer" if waiting else tool_label(tool, p.get("input") or "", status, p.get("error") or ""),
                             "input": one_line(f"{tool}  {p.get('input') or ''}", 400), "status": status,
                             "output": plain(p.get("error") or p.get("output") or "")[:DRAWN_OUTPUT]}
+                    recipe = p.get("recipe") if tool == "wi_image" and isinstance(p.get("recipe"), dict) else {}
+                    if recipe:
+                        plan = recipe
+                        if status == "running" and presets and not recipe.get("preset"):
+                            preset = image_preset(presets, None, reference=recipe.get("had_reference"), strength=recipe.get("strength"))
+                            plan = dict(recipe, preset=preset or presets.get("default"))
+                        if status == "running":
+                            brief, details = image_details.preview(plan, presets or {}, reference=bool(plan.get("had_reference")))
+                        else:
+                            brief, details = image_details.describe(plan, presets)
+                        caption = brief or caption
+                        if brief and status == "running" and not waiting:
+                            item["label"] += " · " + brief
+                        item["input"] = "\n\n".join(filter(None, (details, plain(recipe.get("prompt")))))
                     made = []
                     if tool == engine.WORK_TOOL:                # where it ran is the run's own record (`remote`), never its words
                         files = [f for f in (p.get("files") if isinstance(p.get("files"), list) else []) if isinstance(f, str)][:50]
@@ -1063,6 +1125,8 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                         skip -= 1
                         continue
                     out.append(picture(p, key_of("i"), tool == "wi_image" and COMFY, caption, p.get("saved") or ""))
+                    if recipe:
+                        out[-1].update(details=details, prompt=plain(recipe.get("prompt")))
                 elif kind == "error" and (p.get("kind") == "aborted" or (judging and check)):  # the user's own Stop or Deny: not a failure, and said once
                     if p.get("kind") == "aborted" and not (out and (out[-1]["kind"] == "permission" or out[-1].get("status") == "error")):
                         out.append({"kind": "note", "key": key_of("e"), "text": "Stopped."})
@@ -1446,6 +1510,7 @@ def split_sent(text):
     """(the user's words, [{"path", "name", "inline"}] for the documents sent with them, the work model named or ""): what
     documents_text and work_note added after the words, taken off again from the end backwards."""
     docs, model = [], ""
+    text = image_chat.strip_note(text)
     if m := WORK_NOTE.search(text):
         text, model = text[:m.start()], m[1].strip()
     if m := DOC_LIST.search(text):
@@ -1506,9 +1571,10 @@ def open_argv(path):
 # ---- pictures made in a conversation, for the refine strip
 
 def versions(messages):
-    """Every picture made in the conversation, oldest first: [{"key" (its picture's item key), "path", "prompt",
-    "preset", "size", "seed", "ref", "strength"}]. A directly made picture says all of it; one the model made says
-    what its tool call shows (the prompt as far as the step's one line holds it, the preset and the seed)."""
+    """Every picture made in the conversation, oldest first, with the controls needed to refine it.
+    Use the engine's checked recipe. Older tool entries may have only a short summary and a caption."""
+    from panel.image_retry import tool_prompt
+
     out = []
     for n, m in enumerate(messages):
         mid, parts = m.get("key") or m.get("id") or f"m{n}", m.get("parts") or []
@@ -1530,11 +1596,16 @@ def versions(messages):
                 elif p.get("type") == "image":
                     count += 1
                     if tool and p.get("path"):
-                        lines = (tool.get("output") or "").splitlines()
-                        told = CAPTION.fullmatch(lines[1].strip()) if len(lines) > 1 else None
-                        words = TOOL_PROMPT.fullmatch(tool.get("input") or "")
-                        out.append({"key": f"{mid}:i{count - 1}", "path": p["path"], "prompt": plain(words[1] if words else "").rstrip("… "),
-                                    "preset": told[1] if told else None, "size": None, "seed": int(told[2]) if told else None, "ref": None, "strength": None})
+                        recipe = tool.get("recipe")
+                        if not isinstance(recipe, dict):
+                            lines = (tool.get("output") or "").splitlines()
+                            told = CAPTION.fullmatch(lines[1].strip()) if len(lines) > 1 else None
+                            recipe = {"preset": told[1], "seed": int(told[2])} if told else {}
+                        ref = recipe.get("reference") or None
+                        out.append({"key": f"{mid}:i{count - 1}", "path": p["path"], "prompt": tool_prompt(tool),
+                                    "preset": recipe.get("preset"), "size": recipe.get("size"), "seed": number(recipe.get("seed")),
+                                    "ref": ref, "strength": number(recipe.get("strength")) if ref else None,
+                                    **image_steps(recipe), **image_style(recipe)})
     return out
 
 
@@ -1557,6 +1628,7 @@ KEYS = (
     ("Ctrl+K", "switcher", "Quick switcher: type to filter, Up and Down, Enter to jump", "Conversations"),
     ("Ctrl+J", "attention", "The next conversation that needs you: waiting for approval, then finished unseen, then still running", "Conversations"),
     ("Ctrl+N", "new", "A new conversation", "Conversations"),
+    ("Ctrl+Shift+N", "window", "A new chat in a separate window", "Conversations"),
     ("Ctrl+Down", "down", "One row down in the list", "Conversations"),
     ("Ctrl+Up", "up", "One row up in the list", "Conversations"),
     ("Ctrl+F", "search", "Search the list (the switcher while the list is folded away)", "Conversations"),
@@ -1565,6 +1637,7 @@ KEYS = (
     ("Ctrl+/", "shortcuts", "Show these keys", "Window"),
     ("F1", "capabilities", "Show what the assistant can do", "Window"),
     ("F11", "fullscreen", "Toggle fullscreen for the chat or image preview", "Window"),
+    ("Ctrl+Shift+F11", "toolbar", "Hide or show the toolbar", "Window"),
     ("Escape", "hide", "Cancel the window's recording, else close what is open on top, else hide the window", "Window"),
     ("Alt+A", "allow", "Allow a request except remote work or a new host or tmux connection", "Requests"),
     ("Alt+D", "deny", "Deny the waiting request", "Requests"),
@@ -1651,8 +1724,8 @@ def switcher(sessions, query, limit=9):
 
 # ---- what the assistant can do, from live data
 
-GROUPS = (("Looks things up", ("wi_memory_search", "wi_query", "wi_projects", "wi_calc", "wi_desk_list")), ("Acts on the desktop", ("wi_desk_act",)),
-          ("Makes pictures", ("wi_image",)), ("Does work", ("wi_work",)),
+GROUPS = (("Looks things up", ("wi_memory_search", "wi_query", "wi_models", "wi_projects", "wi_calc", "wi_desk_list")), ("Acts on the desktop", ("wi_desk_act",)),
+          ("Makes pictures", ("wi_image", "wi_image_settings")), ("Does work", ("wi_work",)),
           ("Uses tmux", ("tmux_list", "tmux_read", "tmux_search", "tmux_build")))
 
 
@@ -1682,6 +1755,8 @@ def tool_runs(name, effect, mode, review=False):
         return "runs by itself in this conversation"
     if mode not in ("smart", "auto"):
         return "asks first"
+    if name == "wi_image_settings":
+        return "changes only this chat’s settings"
     if name == "wi_image":
         return "asks first, with the prompt to review" if review else "runs by itself"
     return "asks first"
@@ -1724,7 +1799,7 @@ def capability_page(caps, mode, review=False):
     return out
 
 
-# ---- the command line and the single window
+# ---- the command line and the main window
 
 def parse_args(argv):
     """{"action": show | new | toggle | quit | hidden | version | help, "session", "snapshot", "image", "listen"}; ValueError names what is wrong."""
@@ -1772,7 +1847,7 @@ def parse_args(argv):
 
 
 def steps_for(opts, visible=False, active=False):
-    """What the one window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot,
+    """What the main window does with a command line, in order: present, raise, hide, new, image, select, listen, snapshot,
     quit, preload.
 
     `raise` is for a window that is shown but not focused: it is mapped again so the compositor brings it here. `listen`
@@ -1931,7 +2006,19 @@ class Engine:
 
     def terminal_agents(self):
         from wi import tmux_agents
-        return agent_rows(tmux_agents.activity(self.env))
+        return agent_rows(tmux_agents.activity(self.env, signals=True))
+
+    def attach_agent(self, ref):
+        from wi import agent_attach
+        return agent_attach.attach(ref, self.env)
+
+    def agent_showing(self, ref, pid):
+        from wi import agent_attach
+        return agent_attach.showing(ref, pid, self.env)
+
+    def archive_agent(self, provider, ident, directory):
+        from wi import agent_archive
+        agent_archive.archive(provider, ident, directory, self.env)
 
     def agent_projects(self):
         """Scan only when opening the agent launcher. Keep Git remotes out of the picker."""

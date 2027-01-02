@@ -4,17 +4,20 @@
 .assistant .agent-section { border-top: 1px solid @wi_base02; padding: 7px 4px 2px; }
 .assistant .agent-heading { color: @wi_base04; font-size: 13px; font-weight: bold; padding-left: 5px; }
 .assistant .agent-section > box { min-height: 34px; }
-.assistant .agent-section button.agent-row { background: transparent; padding: 6px; }
-.assistant .agent-section button.agent-row:hover { background: @wi_base01; }
-.assistant .agent-row .tag.alert, .assistant .agent-row .tag.failed { color: @wi_base0A; border-color: alpha(@wi_base0A, 0.5); }
-.assistant .agent-row .tag.exited { color: @wi_base04; border-color: @wi_base03; }
+.assistant button.agent-row { background: transparent; padding: 7px 10px; border-radius: 9px; }
+.assistant button.agent-row:hover { background: @wi_base01; }
+.assistant button.agent-row.current { background: @wi_base02; }
+.assistant .agent-status.alert, .assistant .agent-status.waiting { color: @wi_base0A; border-color: alpha(@wi_base0A, 0.5); }
+.assistant .agent-status.done, .assistant .agent-status.exited { color: @wi_base0B; border-color: alpha(@wi_base0B, 0.5); }
+.assistant .agent-status.failed { color: @wi_base08; border-color: @wi_base08; }
+.assistant button.reveal-toolbar { min-width: 26px; min-height: 14px; padding: 0 4px; }
 .assistant .chat-header { padding-bottom: 10px; border-bottom: 1px solid @wi_base02; }
 .assistant list { background: transparent; color: @wi_base06; }
 .assistant row { padding: 10px; border-radius: 9px; }
 .assistant row:selected { background: @wi_base02; color: @wi_base06; }
 .assistant row:hover:not(:selected) { background: @wi_base01; }
 .assistant .group { color: @wi_base0C; font-size: 12px; font-weight: bold; padding: 16px 10px 4px; }
-.assistant .title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
+.assistant .title, .assistant .model-title { font-size: 14px; font-weight: bold; margin-bottom: 2px; }
 .assistant .preview, .assistant .muted { color: alpha(@wi_base04, 0.86); font-size: 13px; }
 .assistant row:selected .preview { color: @wi_base04; }
 .assistant .tag { color: @wi_base0C; font-size: 11px; border: 1px solid alpha(@wi_base0C, 0.5); border-radius: 6px; padding: 0 5px; }

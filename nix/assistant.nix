@@ -7,6 +7,7 @@
   python3,
   glib,
   gtk4,
+  vte-gtk4,
   pango,
   gdk-pixbuf,
   webp-pixbuf-loader,
@@ -17,7 +18,7 @@
   slurp,
 }: let
   python = python3.withPackages (ps: [ps.pygobject3]);
-  typelibs = lib.makeSearchPathOutput "out" "lib/girepository-1.0" [glib gtk4 pango gdk-pixbuf graphene harfbuzz gobject-introspection];
+  typelibs = lib.makeSearchPathOutput "out" "lib/girepository-1.0" [glib gtk4 vte-gtk4 pango gdk-pixbuf graphene harfbuzz gobject-introspection];
 in
   stdenvNoCC.mkDerivation {
     pname = "wi-assistant";
@@ -37,10 +38,14 @@ in
         ../panel/orb.py
         ../panel/orb_shape.py
         ../panel/pictures.py
+        ../panel/image_retry.py
+        ../panel/image_details.py
+        ../panel/image_chat.py
         ../panel/privacy_controls.py
         ../panel/model_settings.py
         ../panel/model_download.py
         ../panel/terminal_agents.py
+        ../panel/agent_terminal_view.py
       ];
     };
     dontConfigure = true;
@@ -89,7 +94,9 @@ in
         ${python.interpreter} -IB - <<'PY'
       import gi
       gi.require_version("Gdk", "4.0")
-      from gi.repository import Gdk, GLib
+      gi.require_version("Vte", "3.91")
+      from gi.repository import Gdk, GLib, Vte
+      assert Vte.Terminal.spawn_async
       pixel = bytes.fromhex("524946461a000000574542505650384c0d0000002f00000010071011118888fe0700")
       assert Gdk.Texture.new_from_bytes(GLib.Bytes.new(pixel)).get_width() == 1
       PY

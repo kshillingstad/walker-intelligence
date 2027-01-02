@@ -115,9 +115,9 @@ class TerminalAgents(unittest.TestCase):
         with mock.patch("wi.tmux_agents.activity", return_value=[item, item]) as activity, mock.patch("wi.tmux.read", side_effect=AssertionError):
             self.assertEqual(self.device.terminal_agents(), [{"ref": item["ref"], "title": "Claude Code",
                                                              "detail": "Session 2 · Window 1 · %3", "state": "alert"}])
-            activity.assert_called_once_with(self.env)
+            activity.assert_called_once_with(self.env, signals=True)
         for key, bad in (("pane", "%2"), ("ref", "invalid"), ("session", "$2\n"), ("index", True),
-                         ("index", -1), ("provider", []), ("provider", "sh"), ("state", "waiting")):
+                         ("index", -1), ("provider", []), ("provider", "sh"), ("state", "unknown")):
             self.assertEqual(m.agent_rows([None, {**item, key: bad}]), [])
         rows = [dict(item, provider="opencode", pane=f"%{i}", ref=f"%{i}:0123456789abcdef") for i in range(40)]
         self.assertEqual(len(m.agent_rows(rows)), 32)
@@ -423,7 +423,7 @@ class Approval(unittest.TestCase):
         for tool, args in (("wi_shell", {"command": "true"}), ("shell", {}), ("wi_query", {"operation": "system.port"}), ("wi_desk_list", {"what": "windows"}), ("", {}),
                            (None, {"prompt": "a"}), (7, {}), ("wi_image ", {"prompt": "a"}), ("WI_IMAGE", {"prompt": "a"}), ("wi_image\0", {"prompt": "a"}),
                            ("wi_image", None), ("wi_image", {}), ("wi_image", "prompt=a"), ("wi_image", ["a"]), ("wi_image", {"prompt": ""}), ("wi_image", {"prompt": 5}),
-                           ("wi_image", {"prompt": "a\0b"}), ("wi_image", {"prompt": "x" * 6001}), ("wi_image", {"prompt": "a", "seed": 1}), ("wi_image", {"prompt": "a", "size": "huge"}),
+                           ("wi_image", {"prompt": "a\0b"}), ("wi_image", {"prompt": "x" * 6001}), ("wi_image", {"prompt": "a", "seed": -1}), ("wi_image", {"prompt": "a", "size": "huge"}),
                            ("wi_image", {"prompt": "a", "strength": "0.5"}), ("wi_image", {"prompt": "a", "strength": 0.5}),
                            ("wi_desk_act", None), ("wi_desk_act", {}), ("wi_desk_act", {"action": "delete"}),
                            ("wi_desk_act", {"action": "go"}), ("wi_desk_act", {"action": "move", "selector": "app:example", "monitor": "Acme", "workspace": "1"}),
@@ -724,6 +724,9 @@ class Models(unittest.TestCase):
         self.assertEqual((shown[:22], len(shown)), ("Other <b>lab</b> model", 40))
         self.assertEqual([m.menu_text(x) for x in self.models[::2]], ["Example", "absent:1b  ·  not installed"])
         self.assertEqual((m.label_text({}), m.label_text({"model": "raw:1b"})), ("Model", "raw:1b"))
+        raw = "qwen4:35b-a3b-q4_K_M"
+        self.assertEqual(m.label_text({"model": raw, "model_label": raw}), "Qwen 4 35B A3B")
+        self.assertEqual(m.label_text({"name": raw, "label": "My model"}), "My model")
 
     def test_picker_distinguishes_offline_host_from_missing_weights_before_startup(self):
         with tempfile.TemporaryDirectory() as home:
@@ -1282,6 +1285,20 @@ class SavedPictures(unittest.TestCase):
             for event in self.client.normalise({"type": "session.tool." + suffix, "data": {**data, **extra}}):
                 convo.apply(event)
         self.assertEqual(m.view_items(convo.messages), m.view_items(self.result(self.path)))
+
+    def test_refine_reuses_the_full_tool_prompt_and_render_controls(self):
+        ref = self.client.keep("ses_pic", self.path.read_bytes(), "image/png")
+        prompt = "A mountain range in blue light, " + "snowy ridges, " * 20 + "a glacier on the left"
+        args = {"preset": "quality", "prompt": prompt, "reference": ref, "strength": 0.55, "size": "ultrawide",
+                "steps": 20, "seed": 0, "lora": "abcdef0123456789", "lora_strength": 0.8}
+        output = (f"Saved {self.path} (too large to show inline)\nquality, 1728×720, 1.8 s, seed 0\n"
+                  "steps 20\nLoRA abcdef0123456789, weight 0.8")
+        state = {"input": args, "status": "completed", "content": [{"type": "text", "text": output}]}
+        parts = self.client.tool_parts("ses_pic", {"id": "call_1", "name": "wi_image", "state": state}, [1])
+        version, = m.versions([message("msg_1", "assistant", *parts)])
+        self.assertEqual(version, {"key": "msg_1:i0", "path": str(self.path), "prompt": prompt, "ref": ref,
+                                   "preset": "quality", "size": "ultrawide", "seed": 0, "strength": 0.55,
+                                   "steps": 20, "lora": "abcdef0123456789", "lora_strength": 0.8})
 
     def test_inline_picture_keeps_its_cached_copy_if_the_original_disappears(self):
         data = self.path.read_bytes()

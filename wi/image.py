@@ -800,6 +800,9 @@ def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, sta
         extra["steps"] = steps
     else:
         args = fixed + opts["reference_args"] if source else fixed
+        # Record the actual preset count separately from a user override.
+        if default := sampling_steps(cfg, preset, bool(source)):
+            extra["preset_steps"] = default
     if source:
         args.extend(["-r", str(copy_)] if opts["reference"] == "edit" else ["-i", str(copy_), "--strength", f"{strength:g}"])
     argv = [program, *args, *adapter, "-p", tag + text, "-s", str(seed), "-W", str(width), "-H", str(height), "-o", str(tmp)]

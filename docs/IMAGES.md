@@ -32,6 +32,26 @@ lines and ink textures. In a ComfyUI workflow, a LoRA loader applies those
 adjustments to the model before sampling. In WI, [choose a style](#using-a-lora)
 to apply an adapter. **Enhance prompt** works on the text instead.
 
+### Choose an image model
+
+In ordinary chat, try “Which of my image models would suit a poster
+with a short headline? Explain the trade-offs before generating.”
+The assistant can use [the local model list](TOOLS.md#models) to check
+available settings. Model tips are starting points. Your preset determines
+which controls are available.
+
+| Goal | First choice if installed | What to watch for |
+|---|---|---|
+| Explore compositions quickly | [FLUX.1 Schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell) | Start with four steps. A style trained for Dev needs a different base. |
+| Make a watercolor wallpaper | [FLUX.1 Dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) with a [matching LoRA](MODELS.md#lora-adapters) | The bundled recipe uses 20 steps. Reduce style strength if the paint overwhelms the subject. |
+| Change a detail in a photo | [FLUX 3 Image Klein](https://huggingface.co/black-forest-labs/flux-3-image-klein#prompting) | Describe the whole finished scene, including what stays. A short instruction can change the framing. |
+| Lay out a poster or sign | [Ideogram 4.6 Dev](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev) | Quote the exact headline, specify placement and check the lettering. Review the noncommercial license before use. |
+
+To compare presets, keep the same prompt and shape. Switch off enhancement
+and clear the style for a baseline. A shared seed can help compare small
+changes within one model. Switching models can change the composition even
+with the same seed.
+
 ### Using a LoRA
 
 1. [Add a compatible adapter](MODELS.md#lora-adapters) to your model folder.
@@ -81,8 +101,8 @@ this device.
 
 Choose **Preview** beside the input to edit the suggestion before rendering.
 **Undo** brings back your original text. If you go straight to **Generate**,
-WI enhances automatically. Expand **Enhanced prompt** under the result to
-see the text it used.
+WI enhances automatically. Expand **Run details and enhanced prompt**
+under the result to see the text it used.
 If the helper is unavailable, the description exceeds 3,200 characters
 or the suggestion fails a check, WI tells you it used the original.
 **Stop** cancels the request.
@@ -99,7 +119,10 @@ pipelines or built-in content classifier.
 In **Image** mode, choose the model by the input. Open the **This chat**
 gear to change shape, [style](#using-a-lora), enhancement, the prompt model or the
 [picture check](#the-picture-check). Each chat keeps its own choices while
-the window is open.
+the window is open. You can also [change settings in ordinary chat](ASSISTANT.md#set-up-pictures-in-ordinary-chat)
+without rendering. To try a new setting on the same subject, type
+“try again” in Image mode. The [**Try again** button](ASSISTANT.md#edit-or-refine-a-picture)
+reuses the earlier recipe with a new seed.
 
 Choose **Use as image defaults** to save those settings for new chats.
 For picture checks, only the on-device preference carries over. Checking
@@ -167,8 +190,8 @@ programs.workstation-intelligence.terminal.image = {
   in `referenceArgs`. **Reset** restores the applicable default. **Try again**
   keeps an override. Guidance always comes from the preset.
 - `wi image status` lists the presets and says which model files are missing.
-  Choose a preset in image mode or on the picture approval card. The model's
-  [image tool](TOOLS.md#image) advertises only a prompt and a reference.
+  Choose a preset in Image mode or on the picture approval card. A chat
+  model with tools can also [request a specific recipe](TOOLS.md#image).
 
 ### Adding a model
 

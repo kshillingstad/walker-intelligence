@@ -14,7 +14,8 @@ WI_ASSISTANT_FAKE=1 nix run .#wi-assistant
 For chat, put [opencode](https://opencode.ai) on `PATH` (tested with 2.5.1)
 and run [Ollama](https://ollama.com) locally. Use `ollama list` to choose an
 installed model with tool support. For picture attachments, choose one that
-also supports vision. The `wi-assistant` package includes GTK 4, `grim` and
+also supports vision. The `wi-assistant` package includes GTK 4, VTE for
+[terminal agents](TMUX.md#follow-coding-agents-in-activity), `grim` and
 `slurp`. [Terminal queries](TERMINAL.md#ask-a-question) can run on their own
 without a model.
 

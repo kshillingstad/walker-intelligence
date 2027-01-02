@@ -106,6 +106,9 @@ class Preferences(unittest.TestCase):
         self.assertEqual(profiles.inventory(self.env)["user"], self.extra)
 
     def test_default_labels_fit_even_for_maximum_length_tags(self):
+        self.assertEqual(profiles.default_label("qwen4:35b-a3b-q4_K_M"), "Qwen 4 35B A3B")
+        self.assertEqual(profiles.default_label("qwen4:35b-a3b-q4_K_M-32k"), "Qwen 4 35B A3B · 32K")
+        self.assertEqual(profiles.default_label("qwen4:35b-a3b-q8_0"), "qwen4:35b-a3b-q8_0")
         short = "a" * 80
         long = "a" * 119 + ":12b-Q4KM"
         self.assertEqual(profiles.default_label(short), short)

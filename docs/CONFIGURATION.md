@@ -40,7 +40,7 @@ in `assistant.json`, which takes precedence over the Nix or JSON default.
 | `terminal.assistant.approval` / `assistant_approval` | What runs without a prompt |
 |---|---|
 | `"ask"` | Tools the engine already allows, such as enabled read-only queries. Every approval request gets a card. |
-| `"smart"` (default) | Also pictures in any chat. In the visible chat, the assistant can focus or move windows and change workspaces. |
+| `"smart"` (default) | Also pictures and validated changes to a chat's image settings. In the visible chat, the assistant can focus or move windows and change workspaces. |
 | `"auto"` | Smart actions and validated local sandbox work in all chats, including while the app is hidden. |
 
 **Auto can run code and read files.** Set `terminal.work.roots` to folders

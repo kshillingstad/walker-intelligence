@@ -42,11 +42,13 @@ per tool. A conversation uses the `assistant` agent, an
 |---|---|---|---|
 | `memory_search` | no | asks every time | denied |
 | `query` | no | allowed | denied |
+| `models` | no | allowed | denied |
 | `projects` | no | allowed | allowed |
 | `calc` | no | allowed | allowed |
 | `desk_list` | no | allowed | allowed |
 | `desk_act` | yes | asks | denied |
 | `desk_arrange` | yes | denied | allowed |
+| `image_settings` | this chat's controls | asks | denied |
 | `image` | yes | asks | denied |
 | `work` | yes | asks | denied |
 | [Browser](BROWSER.md) reads and navigation | navigation | asks when enabled | denied |
@@ -56,8 +58,9 @@ per tool. A conversation uses the `assistant` agent, an
 
 "Asks" means the engine waits for the app to answer. Its
 [approval mode](ASSISTANT.md#approvals) decides whether to show a card
-above the input. Smart can approve pictures in any chat and selected desktop
-actions in the visible chat. **Auto** can also approve those desktop actions
+above the input. Smart can approve pictures and validated changes to
+image settings. In the visible chat it can also approve selected desktop
+actions. **Auto** can also approve those desktop actions
 in background chats and run local sandbox tasks in any chat. Hiding the
 window keeps the app running. After quitting, requests wait. Allowing local
 actions never grants blanket web access. The [browser settings](BROWSER.md)
@@ -99,6 +102,27 @@ Runs one read-only [typed query](#typed-queries).
 - A guessed argument name is ignored and named in the result; a guessed value
   that fails the query's own check is dropped and the unfiltered answer is
   returned with a note.
+
+### models
+
+Ask “Which Ollama models are installed here?” or “Which of my image
+models can edit a picture?” The optional `kind` selects what to list.
+Omit it to include both groups.
+
+- `chat` lists local Ollama tags and sizes, compatible GGUF files in the
+  selected library and configured chat choices. A file may still need
+  importing. WI filters cloud aliases and leaves installed tags unknown
+  if local Ollama is unavailable. A configured private host may be offline.
+- `image` lists [presets](IMAGES.md#presets), supported sizes, reference
+  modes and compatible styles without contacting Ollama. Use the exact
+  preset and adapter IDs in [image](#image). A configured preset can still
+  lack weights.
+
+Model tips describe typical uses and limitations. They do not measure
+speed or quality on this device. The tool accepts no paths or hosts,
+contacts only the configured loopback Ollama service and omits full
+paths and LoRA activation words. The chat's selected model receives the
+result, including when you connected a private server.
 
 ### projects
 
@@ -145,24 +169,53 @@ the `focus`, `move` and `go` actions above. Its argument check rejects
 `open` and any `url` field before dispatch. Standalone `wi mcp` hosts use
 `desk_act`.
 
+### image_settings
+
+The private engine offers this tool to
+[change image controls for one open chat](ASSISTANT.md#set-up-pictures-in-ordinary-chat)
+without rendering a picture or saving defaults. The running WI app applies
+the change. It has no effect after the app closes.
+
+Use `preset`, `size`, `seed`, `steps`, `lora` and `lora_strength` as in
+[image](#image). Include the preset when changing steps or applying a
+style, and the style ID when changing its strength. `enhance` controls the
+local prompt helper in Image mode. Set `prompt_model` to a configured
+on-device tag or `auto`. The `local_check` toggle applies to on-device
+result checks only. It never authorizes sending a picture to a server.
+Use `size="auto"` for automatic shape,
+`seed=-1` for a random seed or `lora="none"` to clear a style. Send
+`reset=true` alone to restore the chat's image defaults.
+
+**Ask every time** shows a card. **Smart** and **Auto** can apply valid
+changes automatically. **Review picture prompts** applies to generation.
+
 ### image
 
-Makes a picture with the configured image program and saves it. See
-[IMAGES.md](IMAGES.md).
+Renders one picture and saves its [recipe](IMAGES.md#where-pictures-are-kept).
+Only `prompt` is required. A tool call never changes saved defaults.
 
-- The model sees `prompt` (required, up to 6,000 characters) and `reference`
-  (an optional path). The tool also accepts `preset`, `size` and `strength`
-  when supplied. Choose these yourself in [image mode](ASSISTANT.md#image-mode).
-- The model is instructed to copy your words and the exact reference path,
-  and to stop and ask for the attachment again if the path is missing or
-  invalid. To choose the reference yourself, select **Use as reference**
-  under a [chat attachment](IMAGES.md#reference-pictures).
-- `reference` must resolve under the engine's `cache/wi-attach` or
-  `cache/wi-images` folder, or under `image_dir`. This is a folder check,
-  so a valid path can belong to another conversation.
-- Returns the saved path, and the picture itself when the PNG is at most
-  2.5 MB.
-- May change: one new picture and its sidecar file in the image folder.
+| Argument | Meaning |
+|---|---|
+| `prompt` | Description of the picture, up to 6,000 characters. |
+| `reason` | Short explanation of the model choice. WI displays up to 220 characters. It stays out of the render prompt. |
+| `preset` | Exact image model ID from [models](#models). |
+| `size` | `square`, `wide`, `tall`, `desktop` or `ultrawide`. |
+| `seed` | Integer from 0 to 4294967295. Reuse for controlled comparisons. |
+| `reference` | Local runner only. Exact path from an attachment or earlier image result. |
+| `strength` | **Change** for a variation with a reference, 0.05 to 1. Instruction edits have no change slider. |
+| `steps` | 1 to 60 on runner presets with adjustable sampling steps. |
+| `lora` | 16-character hexadecimal ID of one compatible [style](IMAGES.md#using-a-lora) from `models`. |
+| `lora_strength` | Influence of that style, 0.05 to 1.5. |
+
+`reference` must resolve under the engine's `cache/wi-attach` or
+`cache/wi-images` folder, or under `image_dir`. This is a folder check,
+so a valid path can belong to another conversation. The model is instructed
+to ask for the attachment again if a reference is missing or invalid.
+To pick the picture yourself, choose **Use as reference** under a
+[chat attachment](IMAGES.md#reference-pictures).
+
+The result includes the saved path, render settings and the picture
+itself when the PNG is at most 2.5 MB.
 
 ### work
 
@@ -253,12 +306,12 @@ of the `wi` that printed it:
 ```
 
 `wi mcp --read-only` offers only the tools that change nothing
-(`memory_search`, `query`, `projects`, `calc`, `desk_list`), and
+(`memory_search`, `query`, `models`, `projects`, `calc`, `desk_list`), and
 `wi mcp --tools query,projects` only the ones named. Both work with
 `--config`.
 
 The server cannot tell which agent or model is calling. In another host, the
 approvals and the local-only guarantee described here do not apply: whether a
 cloud model can call these tools, and whether anything asks first, is decided
-by that host's configuration. `memory_search` and `query` return your data to
+by that host's configuration. `memory_search`, `query` and `models` return your data to
 whichever model asked.

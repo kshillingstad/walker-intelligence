@@ -82,6 +82,16 @@ def selftest(app, win, backend, shot):
         yield lambda: backend.agents_enabled and agents.rows and agents.rows[0], "shows third-party agents separately"
         agents.list.get_first_child().emit("clicked")
         yield lambda: ("open-agent", backend.agents[0]["ref"]) in backend.heard and not agents.opening, "opens the chosen pane"
+        view = agents.central
+        check(win.workspace.get_visible_child_name() == "agent" and view.badge.get_text() == "Needs input"
+              and win.list.is_ancestor(agents.section.get_next_sibling()), "the chosen terminal opens above the composer")
+        check(not win.key(None, Gdk.KEY_a, 0, Gdk.ModifierType.ALT_MASK), "terminal keystrokes never approve hidden requests")
+        view.hide.emit("clicked")
+        check(not view.bar.get_visible() and view.restore.get_visible(), "the terminal toolbar folds away")
+        view.restore.emit("clicked")
+        view.pop.emit("clicked")
+        check(agents.windows[view.ref] is view and not agents.active and win.workspace.get_visible_child_name() == "chat",
+              "a separate terminal window leaves the chat usable")
         agents.add.emit("clicked")
         launch = agents.dialog
         yield lambda: launch and len(launch.folders) == 3, "loads local projects on demand"
@@ -114,8 +124,35 @@ def selftest(app, win, backend, shot):
         yield lambda: ("open-agent", "%10:" + "b" * 16) in backend.heard, "opens the resumed terminal"
         check(("resume-agent", "claude", "00000002-1234-4000-8000-000000000002", "/work/example") in backend.heard
               and not agents.dialog and not win.current, "resumes only the requested session and leaves WI chat alone")
+        yield lambda: not agents.opening, "the resumed terminal is ready"
+        agents.add.emit("clicked")
+        launch = agents.dialog
+        check(not launch.archive.get_visible(), "New does not offer an archive action")
+        launch.pages.set_visible_child_name("resume")
+        saved = launch.saved
+        yield lambda: len(saved.items) == 3, "Resume still lists the local sessions"
+        check(launch.archive.get_visible() and not launch.archive.get_sensitive(), "archive requires a selection")
+        saved.results.select_row(saved.results.get_row_at_index(0))
+        item = saved.selection()
+        target = (item["provider"], item["id"], item["directory"])
+        launch.archive.emit("clicked")
+        check(launch.archiving == target and "Codex" in launch.archive_heading.get_text()
+              and item["title"] == launch.archive_target.get_text() and item["id"] in launch.archive_details.get_text()
+              and item["directory"] in launch.archive_details.get_text() and "child" in launch.archive_scope.get_text(),
+              "confirmation names the provider, session, project and child-thread scope")
+        launch.keep.emit("clicked")
+        check(not backend.archived_agents and not launch.archiving and launch.body.get_visible_child_name() == "picker",
+              "canceling an archive keeps the original session")
+        launch.archive.emit("clicked")
+        launch.confirm.emit("clicked")
+        yield lambda: len(saved.items) == 2, "confirmation refreshes the list after archiving"
+        check(backend.archived_agents == {target} and ("archive-agent", *target) in backend.heard
+              and item not in saved.items and not launch.archive.get_sensitive(),
+              "only the confirmed agent was archived and no replacement was selected")
+        launch.close()
         agents.toggle.set_active(False)
         yield lambda: not backend.agents_enabled and not agents.scroll.get_visible(), "agent list can be hidden"
+        check(not agents.windows and not agents.active and not agents.section.get_visible(), "opt-out closes all terminal views")
         win.start.emit("clicked")
         yield lambda: win.state == "up" and len(win.rows()) == 6, "the list fills after Start"
         rows = win.rows()
@@ -131,6 +168,60 @@ def selftest(app, win, backend, shot):
               and win.picks["example:9b"].get_sensitive(), "a model that is not installed is greyed")
         yield lambda: win.rows()[3].tags == [hostile], "only a conversation on another model carries its tag"
 
+        win.buffer.set_text("Main draft")
+        win.actions(rows[2], rows[2].session)
+        win.popup["detach"].emit("clicked")
+        child = win.popouts[0]
+        yield lambda: child.convo.loaded and child.settings_loaded, "new window loads one existing chat"
+        child.buffer.set_text("Separate draft")
+        settings_event = {"type": "part", "session": child.current, "message": "msg_settings",
+                          "part": {"type": "tool", "id": "call_settings", "name": "wi_image_settings",
+                                   "status": "completed", "settings": {"preset": "fast", "size": "ultrawide", "seed": 0,
+                                                                        "lora": "a" * 16, "lora_strength": 0.65,
+                                                                        "steps": 7, "enhance": False, "local_check": False,
+                                                                        "prompt_model": "example:9b"}}}
+        win.event(settings_event, win.client)
+        check(child.shape == "ultrawide" and child.preset == "fast" and child.steps.get_value_as_int() == 7
+              and child.keep.get_active() and child.keep.get_sensitive() and child.seed == 0
+              and not child.local_check and child.prompt.model == "example:9b"
+              and child.style.recipe() == {"lora": "a" * 16, "lora_strength": 0.65} and not child.prompt.enabled,
+              "chat tools change the live image controls, including seed zero")
+        note = child.extra([])
+        check('"size":"ultrawide"' in note and '"steps":7' in note and model.split_sent("Go" + note)[0] == "Go"
+              and "ultrawide" not in win.extra([]) and win.shape != child.shape, "settings follow the owning chat only")
+        win.event({**settings_event, "part": {**settings_event["part"], "settings": {"reset": True}}}, win.client)
+        check(not child.keep.get_active() and not child.style.recipe() and child.shape != "ultrawide"
+              and child.text() == "Separate draft", "chat reset preserves the draft and restores local defaults")
+        check(child.current == rows[2].session["id"] and not child.sidebar.get_visible()
+              and win.text() == "Main draft" and child.perms is win.perms and child.client is win.client,
+              "independent drafts share a single engine and approval queue")
+        win.open(child.current)
+        check(not win.current and len(win.popouts) == 1 and child.text() == "Separate draft",
+              "selecting a detached chat raises the existing window")
+        child.key(None, Gdk.KEY_F11, 0, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
+        check(not child.header.get_visible() and win.header.get_visible(), "toolbar is local to a window")
+        child.show_header.emit("clicked")
+        child.win.close()
+        yield lambda: not win.popouts and child.closed, "closing a chat window leaves the engine running"
+        check(win.client is backend.client and not win.closed and win.text() == "Main draft", "main draft survives closing a chat")
+        win.buffer.set_text("")
+        win.key(None, Gdk.KEY_N, 0, Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SHIFT_MASK)
+        check(len(win.popouts) == 1 and not win.popouts[0].current, "a second blank window opens without creating a session")
+        win.popouts[0].win.close()
+        win.open(rows[0].session["id"])
+        yield lambda: win.pending, "the current chat has a request before moving"
+        win.buffer.set_text("Move my draft")
+        win.pop_out(rows[0].session)
+        moved = win.popouts[0]
+        yield lambda: moved.pending and moved.settings_loaded, "the approval stays with the moved chat"
+        check(not win.pending and not win.text() and not win.current and moved.text() == "Move my draft",
+              "the active draft and card have only one owner")
+        win.answer(moved.pending.ident, True)
+        check(win.perms.items[moved.pending.ident]["state"] == "waiting", "the wrong window cannot approve a request")
+        moved.key_toolbar()
+        check(moved.pending and moved.pending.row.get_visible(), "hiding the toolbar keeps the request accessible")
+        moved.win.close()
+        yield lambda: not win.popouts, "the original window can reopen a chat with an unanswered request"
         win.list.select_row(rows[0])
         yield lambda: kinds().count("user") == 3 and "permission" in kinds(), "the conversation opens"
         check(kinds() == ["user", "tool", "text", "again", "user", "tool", "image", "text", "again", "user", "tool", "permission"], f"items: {kinds()}")
@@ -159,6 +250,21 @@ def selftest(app, win, backend, shot):
         yield lambda: drawn("image").buttons, "the picture is decoded off the main loop and then shown"
         picture = drawn("image")
         check(list(picture.buttons) == ["folder", "path", "viewer", "comfy"], "picture buttons")
+        before_picture = picture.item
+        picture.update(dict(before_picture, prompt="", rendered_prompt="", details=""))
+        check(not picture.run.get_visible(), "a picture without a recorded prompt has no empty expander")
+        picture.update(dict(picture.item, prompt="Lighthouse <b>at dusk</b>", details="FLUX.1 Schnell\nSeed 7"))
+        picture.run.set_expanded(True)
+        picture.copy_prompt.emit("clicked")
+        check(picture.run.get_visible() and picture.run.get_label() == "Run details and prompt"
+              and win.copied == "Lighthouse <b>at dusk</b>", "a late tool prompt is shown and copied as plain text")
+        picture.update(dict(picture.item, rendered_prompt="Lighthouse\nDusk", details="Wide\nSeed 7"))
+        picture.copy_prompt.emit("clicked")
+        check(picture.run.get_expanded() and picture.run.get_label() == "Run details and enhanced prompt"
+              and picture.details.get_text() == "Wide\nSeed 7" and win.copied == "Lighthouse\nDusk",
+              "a late result refreshes the details and copied text without collapsing the prompt")
+        picture.run.set_expanded(False)
+        picture.update(before_picture)
         picture.enlarge.emit("clicked")
         yield lambda: win.preview.fit.get_paintable(), "a click opens the original on the same surface"
         check(not win.on_screen(win.current) and not win.over.get_child().get_sensitive(), "the chat under a preview is not actionable")
@@ -459,8 +565,12 @@ def selftest(app, win, backend, shot):
         yield lambda: drawn("image").buttons, "the made picture is shown"
         check(calls("lora") == [("lora", "a" * 16, 0.65)] and drawn("check").item["request"]["lora_strength"] == 0.65,
               "the exact style and strength reach the runner and the retry recipe")
-        check(drawn("image").caption.get_text() == "fast · Ink × 0.65 · 0.4 s" and list(drawn("image").buttons) == ["folder", "path", "viewer"],
-              "its caption names the preset and style")
+        result = drawn("image")
+        check("FLUX.1 Schnell" in result.caption.get_text() and "0.4 s" in result.caption.get_text()
+              and list(result.buttons) == ["folder", "path", "viewer"], "its caption identifies the model and render time")
+        check(result.run.get_visible() and result.run.get_label() == "Run details and enhanced prompt"
+              and "Ink × 0.65" in result.details.get_text() and result.prompt.get_text() == result.item["rendered_prompt"],
+              "run details show the applied style, weight and actual enhanced prompt")
         first = widgets()
         win.buffer.set_text("a slow picture")
         win.send()
@@ -1024,6 +1134,15 @@ def selftest(app, win, backend, shot):
         win.reviewing.set_active(True)
         check(win.review, "Review picture prompts is switched on")
         yield lambda: ("review", True) in backend.heard, "and kept"
+        missing = ask("wi_image", prompt="a snowy pass", preset="removed")
+        yield lambda: win.pending is card_of(missing), "a request for an unavailable model"
+        check(not win.pending.allow.get_sensitive() and win.pending.edited()[1] is None, "review never substitutes a default model")
+        win.pending.accept()
+        check(win.pending.state == "waiting", "the keyboard cannot bypass an unavailable model")
+        win.pending.preset.set_selected(0)
+        check(win.pending.allow.get_sensitive() and win.pending.edited()[-1], "choosing a replacement is an explicit edit")
+        win.pending.deny.emit("clicked")
+        yield lambda: not win.busy(), "no substitute render"
         original = win.presets
         win.presets = {**original, "edits": ["quality"]}
         fox = ask("wi_image", prompt="a fox in a hat", reference=str(home / "made.png"))
@@ -1108,6 +1227,11 @@ def selftest(app, win, backend, shot):
         yield lambda: not win.busy() and len(win.thumbs) == 5, "Try again makes another"
         check(len(calls("seed")) == seeds and calls("image")[-1][2] == "a cube, first try, at night", "with the same words and a new seed")
         check(len(calls("enhance")) == enhancements, "saved versions and retries never enhance twice")
+        win.thumbs[found[1]["key"]].emit("clicked")
+        win.buffer.set_text("try again with more fog")
+        win.send()
+        yield lambda: not win.busy() and len(win.thumbs) == 6, "retry the selected thumbnail with a visual change"
+        check(calls("image")[-1][2] == "a cube, first try\nmore fog", "a selected version keeps its own subject")
         win.buffer.set_text("")
         win.imaging.set_active(False)
         check(not win.strip.get_visible() and win.key(None, Gdk.KEY_Left, 0, alt) is False, "outside image mode there is no strip, and Alt+Left is the input's own")
@@ -1229,6 +1353,11 @@ def selftest(app, win, backend, shot):
               "an unchecked picture can start a chat without preparing the text model")
         win.shape_menu.set_selected(2)
         check(backend.image_options["image_shape"] == "tall", "shape stays in this chat")
+        win.buffer.set_text("try again with the settings I toggled manually")
+        win.send()
+        yield lambda: not win.busy() and kinds().count("image") == 2, "the retry makes exactly one picture"
+        check(calls("image")[-1][2:5] == ("a direct image without chat inference", "fast", "wide"),
+              "a typed retry uses the original subject and the new shape")
         win.save_defaults.emit("clicked")
         yield lambda: backend.image_options["image_shape"] == "wide", "only explicit image defaults are saved"
         win.presets["edits"] = ["quality"]
@@ -1243,6 +1372,21 @@ def selftest(app, win, backend, shot):
         win.set_chips([])
         win.check_result.set_active(True)
         win.imaging.set_active(False)
+        win.modes["auto"].emit("clicked")
+        patch = {"preset": "fast", "size": "ultrawide", "seed": 0, "steps": 6,
+                 "lora": "a" * 16, "lora_strength": 0.7, "local_check": False}
+        win.event({**settings_event, "session": win.current,
+                   "part": {**settings_event["part"], "settings": patch}}, win.client)
+        request = ask("wi_image", prompt="Snowy ridgeline")
+        yield lambda: win.pending and win.pending.ident == request, "Auto pauses when the model misses selected settings"
+        check(win.pending.edited()[1:] == ("fast", "ultrawide", True) and not win.pending.always.get_visible(),
+              "the review shows this chat’s canvas and model")
+        win.pending.allow.emit("clicked")
+        yield lambda: calls("image")[-1][2] == "Snowy ridgeline" and not win.busy(), "the reviewed settings reach one render"
+        check(calls("image")[-1][3:5] == ("fast", "ultrawide") and calls("image_options")[-1][1:] == (False, 6)
+              and calls("lora")[-1][1:] == ("a" * 16, 0.7) and calls("seed")[-1][1] == 0,
+              "the review keeps the adapter weight, steps and seed zero")
+        win.modes["ask"].emit("clicked")
         check(win.picker.get_popover() is win.model_menu, "the chat model menu returns to the chat toolbar")
         yield from private_hosts()
 

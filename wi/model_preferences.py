@@ -36,7 +36,12 @@ valid_tag = config.host_model
 
 
 def default_label(tag):
-    """Keep the model family and quantization visible within the picker's 80-character limit."""
+    """Use a readable name for the default Qwen MoE quant. Keep other variants distinct."""
+    if match := re.fullmatch(r"(?:library/)?qwen(\d+(?:\.\d+)?):(\d+)b-a(\d+)b-q4_k_m(?:-(\d+)k)?", tag, re.I):
+        suffix = f" · {match[4]}K" if match[4] else ""
+        label = f"Qwen {match[1]} {match[2]}B A{match[3]}B{suffix}"
+        if len(label) <= 80:
+            return label
     return tag if len(tag) <= 80 else tag[:47] + "…" + tag[-32:]
 
 

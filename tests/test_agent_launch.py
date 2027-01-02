@@ -163,7 +163,7 @@ class AgentLaunch(unittest.TestCase):
         self.assertEqual(tmux_agents.resolve(ref, self.env)["state"], "exited")
         self.assertNotEqual(agent_terminal.resume_agent(*args), ref)
 
-    def test_new_server_then_reuse_exact_session_without_selecting_any_pane(self):
+    def test_new_server_and_independent_sessions_for_each_agent(self):
         self.private_server()
         refs = {}
         for name in ("claude", "opencode", "codex"):
@@ -181,9 +181,9 @@ class AgentLaunch(unittest.TestCase):
         rows = tmux_agents.activity(self.env)
         self.assertEqual({r["provider"]: r["ref"] for r in rows}, refs)
         self.assertTrue(all(not r["manual"] for r in rows))
-        self.assertEqual(len({r["session"] for r in rows}), 1)
-        self.assertEqual({row["name"] for row in tmux.panes(self.env)}, {"wi-agents"})
-        self.assertTrue(tmux.resolve(refs["claude"].split(":")[0], self.env)["active"])
+        self.assertEqual(len({r["session"] for r in rows}), 3)
+        self.assertEqual({row["name"] for row in tmux.panes(self.env)}, {"wi-agents", "wi-agents-2", "wi-agents-3"})
+        self.assertTrue(all(row["active"] for row in tmux.panes(self.env)))
         self.assertFalse(tmux.clients(self.env))
         self.assertEqual(len(bar_processes.snapshot(self.env)), 3)
 
@@ -193,6 +193,15 @@ class AgentLaunch(unittest.TestCase):
         with self.assertRaisesRegex(WiError, "outside WI"):
             agent_terminal.start_agent("claude", self.folder, self.env)
         self.assertEqual(len(tmux.panes(self.env)), 1)
+
+    def test_unmanaged_numbered_session_is_skipped_without_linking_or_claiming_it(self):
+        command = self.private_server()
+        self.assertEqual(command("new-session", "-d", "-s", "wi-agents-2", "/bin/sh", "-c", "read -r line").returncode, 0)
+        agent_terminal.start_agent("claude", self.folder, self.env)
+        agent_terminal.start_agent("codex", self.folder, self.env)
+        result = command("list-sessions", "-F", "#{session_name}:#{@wi_agents}:#{session_windows}:#{session_grouped}")
+        self.assertEqual(set(result.stdout.splitlines()),
+                         {b"wi-agents:1:1:0", b"wi-agents-2::1:0", b"wi-agents-3:1:1:0"})
 
     def test_fast_exit_retains_the_same_ref_without_a_shell(self):
         self.private_server()

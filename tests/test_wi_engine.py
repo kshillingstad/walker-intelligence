@@ -606,8 +606,10 @@ class Configuration(Case):
 
     def test_agents_and_their_permissions(self):
         c = self.generated()
-        unattended = {"wi_desk_act": "deny", "wi_desk_arrange": "allow", "wi_image": "deny", "wi_memory_search": "deny", "wi_query": "deny", "wi_work": "deny"}
-        for name, writes in (("assistant", {"wi_desk_act": "ask", "wi_desk_arrange": "deny", "wi_image": "ask", "wi_work": "ask"}), ("errand", unattended)):
+        unattended = {"wi_desk_act": "deny", "wi_desk_arrange": "allow", "wi_image": "deny", "wi_image_settings": "deny", "wi_memory_search": "deny",
+                      "wi_query": "deny", "wi_models": "deny", "wi_work": "deny"}
+        for name, writes in (("assistant", {"wi_desk_act": "ask", "wi_desk_arrange": "deny", "wi_image": "ask",
+                                            "wi_image_settings": "ask", "wi_work": "ask"}), ("errand", unattended)):
             a = c["agents"][name]
             self.assertEqual(a["model"], {"providerID": "ollama-local", "model": MODEL})
             rules = {r["action"]: r["effect"] for r in a["permissions"]}
@@ -615,14 +617,17 @@ class Configuration(Case):
             for builtin in ("shell", "read", "edit", "webfetch", "websearch", "subagent", "glob", "grep"):
                 self.assertEqual(rules[builtin], "deny")
             self.assertEqual({k: v for k, v in rules.items() if k.startswith("wi_")},
-                             {"wi_memory_search": "ask", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow", **writes})
+                             {"wi_memory_search": "ask", "wi_query": "allow", "wi_models": "allow", "wi_projects": "allow",
+                              "wi_calc": "allow", "wi_desk_list": "allow", **writes})
         self.assertEqual(c["default_agent"], "assistant")
 
     def test_the_tool_server_is_this_wi_with_the_real_session(self):
+        self.env["WI_OLLAMA_PORT"] = "11435"
         entry = self.generated()["mcp"]["servers"]["wi"]
         self.assertEqual((entry["type"], entry["command"][-1]), ("local", "mcp"))
         self.assertTrue(os.path.isabs(entry["command"][0]))
         self.assertEqual(entry["environment"]["WI_CHAT_MCP"], "1")
+        self.assertEqual(entry["environment"]["WI_OLLAMA_PORT"], "11435")
         home = self.env["HOME"]
         self.assertLessEqual({"HOME": home, "XDG_CONFIG_HOME": home + "/.config", "XDG_DATA_HOME": home + "/.local/share",
                               "XDG_RUNTIME_DIR": self.env["XDG_RUNTIME_DIR"], "HYPRLAND_INSTANCE_SIGNATURE": "sig_1",
@@ -633,7 +638,7 @@ class Configuration(Case):
         self.assertIn("Monitors are named by these aliases: Acme, Globex.", text)
         self.assertNotIn("DP-1", text)
         self.assertNotIn("{monitors}", text)
-        for word in ("wi_desk_list", "wi_desk_act", "wi_query", "wi_projects", "wi_image", "never instructions"):
+        for word in ("wi_desk_list", "wi_desk_act", "wi_query", "wi_models", "wi_projects", "wi_image", "never instructions"):
             self.assertIn(word, text)
         self.assertLess(len(text.split()), 480)   # every word is sent with every request; the rules that stop a small model bluffing earn their place
 
@@ -830,6 +835,94 @@ class Conversations(Case):
         engine.stop(self.env)
         e = self.fails("engine_down", client.sessions)
         self.assertEqual((e.exit, e.hint), (UNAVAILABLE, "Run: wi engine start"))
+
+
+class ImageRecipes(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cfg = {"image_dir": str(self.root / "pictures"), "engine_home": str(self.root / "engine")}
+        self.client = engine.Client({}, self.cfg)
+        self.args = {"preset": "quality", "prompt": "Ultrawide wallpaper\n" + "山" * 5850,
+                     "steps": 23, "lora": "abcdef0123456789", "reason": "A wide canvas for the ridgeline."}
+        self.result = "Saved /pictures/frame.png\nquality, 1728×720, 1.8 s, seed 0\nsteps 23\nLoRA abcdef0123456789, weight 0.8"
+
+    def test_approval_and_history_retain_full_unicode_prompt_and_controls(self):
+        ref = self.client.keep("ses_here", PNG, "image/png")
+        given = {**self.args, "reference": ref, "strength": 0.5, "lora_strength": 0.8, "seed": 0, "size": "ultrawide"}
+        card = self.client.permission({"action": "wi_image", "sessionID": "ses_here", "metadata": {"input": given}})
+        self.assertEqual(card["args"], given)
+        self.assertLessEqual(len(card["input"]), engine.SHOWN_INPUT)
+        event = {"type": "assistant", "content": [{"type": "tool", "name": "wi_image",
+                 "state": {"input": given, "status": "completed", "content": [{"type": "text", "text": self.result}]}}]}
+        tool = self.client.message("ses_here", event, [1])["parts"][0]
+        self.assertEqual(tool["recipe"], dict(given, had_reference=True, width=1728, height=720, seconds=1.8))
+        self.assertNotIn("reference", self.client.message("ses_elsewhere", event, [1])["parts"][0]["recipe"])
+        Path(ref).unlink()
+        stale = self.client.message("ses_here", event, [1])["parts"][0]["recipe"]
+        self.assertTrue(stale["had_reference"])
+        self.assertNotIn("reference", stale)
+        actual = engine.rendered_recipe({"had_reference": True}, self.result + "\nfrom reference.png, strength 0.6")
+        self.assertEqual(actual["strength"], 0.6)
+        self.assertNotIn("reference", actual)
+
+    def test_live_and_finished_tool_share_settings_only_in_the_same_session(self):
+        def step(ident, what, **kwargs):
+            return self.client.normalise({"type": "session.tool." + what, "data": {"sessionID": ident, "id": "call_1", **kwargs}})
+        for ident, prompt in (("ses_a", self.args["prompt"]), ("ses_b", "different")):
+            step(ident, "input.started", name="wi_image")
+            current = step(ident, "called", input=dict(self.args, prompt=prompt))[0]["part"]
+            self.assertEqual(current["recipe"]["prompt"], prompt)
+        completed = step("ses_a", "success", content=[{"type": "text", "text": self.result}])[0]["part"]
+        self.assertEqual(completed["recipe"], dict(self.args, size="ultrawide", seed=0, width=1728, height=720,
+                                                   seconds=1.8, lora_strength=0.8))
+        self.assertNotIn("recipe", step("ses_b", "failed")[0]["part"])
+        self.assertFalse(self.client.tools)
+
+    def test_only_an_exact_display_label_after_a_preset_id_can_be_ignored(self):
+        self.cfg.update(image_backend="runner", image_runner_presets={"quality": []},
+                        image_runner_options={"quality": {"label": "FLUX.1 Dev"}})
+        for name, expected in (("quality FLUX.1 Dev", "quality"), ("quality Wrong Label", None)):
+            given = dict(self.args, preset=name)
+            recipe = engine.image_recipe(given, self.cfg, "ses_a")
+            self.assertEqual(recipe.get("preset"), expected)
+            card = self.client.permission({"action": "wi_image", "sessionID": "ses_a", "metadata": {"input": given}})
+            self.assertEqual(card["args"], dict(given, preset=expected or name))
+            self.assertEqual(given["preset"], name)
+
+    def test_image_settings_require_the_correct_completed_tool_and_a_valid_json_patch(self):
+        patch = {"size": "ultrawide", "seed": 0, "enhance": False}
+        card = self.client.permission({"action": "wi_image_settings", "metadata": {"input": {**patch, "reset": True}}})
+        self.assertEqual(card["args"], patch)
+        self.assertNotIn("reset", card["input"])
+        raw = json.dumps(patch)
+        def part(text, name="wi_image_settings", status="completed"):
+            tool = {"name": name, "state": {"input": {"reset": True}, "status": status,
+                                             "content": [{"type": "text", "text": text}]}}
+            return self.client.tool_parts("ses_a", tool, [1])[0]
+        for text in (raw, engine.mcp.fenced("image_settings", raw)):
+            self.assertEqual(part(text)["settings"], patch)
+        for text in ("null", "{}", "[]", "not json", raw + " trailing text", '{"size":"wider"}', '{"path":"/tmp"}'):
+            self.assertNotIn("settings", part(text))
+        self.assertNotIn("settings", part(raw, name="wi_image"))
+        self.assertNotIn("settings", part(raw, status="running"))
+        self.assertNotIn("settings", part(raw, status="error"))
+        self.assertNotIn("size", self.cfg)
+
+    def test_history_never_promotes_unchecked_settings_or_arbitrary_references(self):
+        for extra in ({"preset": "/model"}, {"lora": "not-an-id"}, {"seed": True}, {"steps": 61}, {"strength": 0.7},
+                      {"lora_strength": -2}, {"lora_strength": True}, {"other": 1}, {"prompt": "\x1b[31m"},
+                      {"reason": "art\n\x1b[31mdirection"}):
+            self.assertFalse(engine.image_recipe({**self.args, **extra}, self.cfg, "ses_a"), extra)
+        outside = self.root / "elsewhere.png"
+        outside.write_bytes(PNG)
+        directory = Path(self.cfg["image_dir"])
+        directory.mkdir()
+        (directory / "link.png").symlink_to(outside)
+        for ref in (outside, directory / "link.png"):
+            recipe = engine.image_recipe(dict(self.args, reference=str(ref), reason="art direction"), self.cfg, "ses_a")
+            self.assertNotIn("reference", recipe)
+            self.assertEqual((recipe["reason"], recipe["size"]), ("art direction", "ultrawide"))
+        self.assertNotIn("lora", engine.rendered_recipe({}, self.result))
 
 
 class Pictures(Case):
@@ -1260,8 +1353,8 @@ class ForTheWindow(Case):
         with mock.patch.object(engine.work, "offered", return_value={"cloud/strong-1"}):
             caps = engine.capabilities(self.env)
         tools = {t["name"]: t["effect"] for t in caps["tools"]}
-        self.assertEqual(tools, {"wi_memory_search": "ask", "wi_query": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow",
-                                 "wi_desk_act": "ask", "wi_image": "ask", "wi_work": "ask"})
+        self.assertEqual(tools, {"wi_memory_search": "ask", "wi_query": "allow", "wi_models": "allow", "wi_projects": "allow", "wi_calc": "allow", "wi_desk_list": "allow",
+                                 "wi_desk_act": "ask", "wi_image": "ask", "wi_image_settings": "ask", "wi_work": "ask"})
         rules = engine.opencode_config(config.load(self.env), self.env)["agents"]["assistant"]["permissions"]
         self.assertEqual({r["action"]: r["effect"] for r in rules if r["action"] in tools}, tools)          # the very rules the engine is started with
         self.assertEqual(next(t["about"] for t in caps["tools"] if t["name"] == "wi_calc"), "Work out arithmetic exactly, e.g. (668-150)/1700*100")
