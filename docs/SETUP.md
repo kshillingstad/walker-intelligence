@@ -48,6 +48,10 @@ port with your own. The example enables a single read-only query.
 }
 ```
 
+The example uses an existing Ollama server. To run Ollama through Home Manager
+with optional GPU acceleration, replace the `ollama` block using
+[the managed service example](CONFIGURATION.md#run-ollama-with-home-manager).
+
 Apply your Home Manager configuration. The module installs `wi` and
 `wi-assistant` and writes `~/.config/wi/config.json`. Without Home Manager,
 install those two named flake packages and use the

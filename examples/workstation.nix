@@ -18,7 +18,9 @@
       enable = true;
       enabledQueries = ["docker.*" "system.*" "systemd.*" "git.changes"];
       ollama = {
-        port = 11434;
+        port = 11434; # Existing server. For a WI-managed server, remove this line and enable the service.
+        # service.enable = true;
+        # service.gpu = true; # CUDA by default, or set service.gpuBackend = "vulkan".
         model = "qwen3.5:9b";
       };
       pauseFile = "~/.local/state/intelligence-paused";
