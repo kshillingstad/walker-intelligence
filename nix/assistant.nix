@@ -34,6 +34,8 @@ in
         ../panel/assistant_model.py
         ../panel/assistant_demo.py
         ../panel/assistant_selftest.py
+        ../panel/orb.py
+        ../panel/orb_shape.py
         ../panel/pictures.py
         ../panel/privacy_controls.py
         ../panel/model_settings.py

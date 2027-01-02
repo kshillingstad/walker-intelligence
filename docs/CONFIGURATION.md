@@ -147,6 +147,7 @@ option is null and the config key keeps its default.
 |---|---|---|---|---|
 | `assistant.enable` | boolean | `false` | `chat_open` | Install `wi-assistant`; with `terminal.enable`, `wi chat` and the launcher open it. |
 | `assistant.package` | package | from this flake |  | The `wi-assistant` package. |
+| `assistant.preload` | boolean | `false` |  | Needs `assistant.enable`. Starts the window hidden with the graphical session (the `wi-assistant` user service runs `wi-assistant --hidden`, with the engine), so the first press after login is instant. Costs an idle window process and a running engine from login. The compositor must export its environment, `PATH` included, to systemd. [More](ASSISTANT.md#the-assistant-window). |
 
 ### The launcher: `ask.launcher`
 
@@ -233,6 +234,7 @@ runs on the GPU.
 | `terminal.assistant.modelLabels` | attrs of string | `{}` | `engine_model_labels` | Display names for those models. |
 | `terminal.assistant.hosts` | attrs of submodules | `{}` | `engine_hosts` | Optional [private model hosts](#private-model-hosts) for individual chats. |
 | `terminal.assistant.approval` | one of "smart", "ask", "auto" | unset | `assistant_approval` | Starting [approval mode](#approvals), default `smart`. A saved menu selection takes precedence. |
+| `terminal.assistant.focus` | boolean | `false` | `assistant_focus` | [Focus mode](ASSISTANT.md#focus-mode): the window opens full screen with the conversation list folded away, and a figure of light follows your voice while it listens. |
 | `terminal.assistant.home` | string | unset | `engine_home` | Folder for the engine's configuration, conversations and cache. Defaults to `$XDG_DATA_HOME/wi/engine` or `~/.local/share/wi/engine`. |
 | `terminal.assistant.instructionsFile` | string | unset | `instructions_file` | Your own instructions, appended to the built-in ones (first 4,000 characters). |
 | `terminal.assistant.keepDays` | integer between 1 and 3650 | unset | `engine_keep_days` | Conversations untouched this many days are deleted when the engine starts. Default 30 days. |
@@ -356,6 +358,7 @@ Only the graphical assistant can grant private host access.
 | `terminal.voice.action` | one of "ask", "type", "copy", "print" | unset | `voice_then` | What the words are for when `start` has no `--then`: `ask`, `type`, `copy`, `print`. Default `ask`. |
 | `terminal.voice.type` | list of string | `[]` | `voice_type` | Typing command; the words are appended as one argument. Empty: `wtype --`. |
 | `terminal.voice.typeSpace` | boolean | unset | `voice_type_space` | End typed words with a space. Default true. |
+| `terminal.voice.stopOnPause` | number between 0.5 and 10 | unset | `voice_stop_on_pause` | Seconds of quiet after speech after which the [assistant window](ASSISTANT.md#focus-mode) stops a recording it started; the words land in its input, unsent. Unset: off. Push-to-talk keys are unaffected. |
 
 ### Work: `terminal.work`
 

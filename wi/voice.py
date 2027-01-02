@@ -11,9 +11,16 @@ import json
 import os
 import re
 import signal
+import stat
+import struct
 import subprocess
+import sys
+import threading
 import time
 import unicodedata
+from array import array
+from collections import deque
+from operator import mul
 
 from wi import asks, config, render
 from wi.result import FAILURE, NO_ANSWER, UNAVAILABLE, WiError
@@ -251,7 +258,7 @@ def start(env=None, then=None):
         if now := current(base):
             if now["state"] == "transcribing":
                 raise WiError("busy", "Still transcribing.", "", UNAVAILABLE)
-            return {"state": now["state"], "mode": now["mode"], "max_seconds": cfg["voice_max_seconds"], "already": True}
+            return {"state": now["state"], "mode": now["mode"], "max_seconds": cfg["voice_max_seconds"], "already": True, "id": now["id"]}
         sweep(base)                                      # whatever a crash left behind
         ident = os.urandom(4).hex()
         path = audio(base, ident)
@@ -273,16 +280,19 @@ def start(env=None, then=None):
         asks.changed(env)
     proc.returncode = 0                                  # it outlives this command on purpose: no warning when collected
     supervise(base, ident, proc.pid, begun, cfg["voice_max_seconds"], env)
-    return {"state": "starting", "mode": mode, "max_seconds": cfg["voice_max_seconds"]}
+    return {"state": "starting", "mode": mode, "max_seconds": cfg["voice_max_seconds"], "id": ident}
 
 
-def cancel(env=None):
-    """Stop and discard. Works while paused or disabled, so switching Intelligence off can call it."""
+def cancel(env=None, ident=None):
+    """Stop and discard. Works while paused or disabled, so switching Intelligence off can call it. With the id start
+    returned, only that recording: whoever started it never discards one started since by someone else."""
     base = asks.folder(os.environ if env is None else env)
     if not base:
         return {"state": "idle", "cancelled": False}
     with Lock(base):
         data = read(base)
+        if ident is not None and data.get("id") != ident:
+            return {"state": "idle", "cancelled": False}
         busy = data.get("state") in ACTIVE
         if data.get("state") in ("starting", "listening"):
             halt(data.get("pid"), data.get("start"))
@@ -441,8 +451,101 @@ def toggle(env=None, then=None):
     return finish(env) if current(base).get("state") in ("starting", "listening") else start(env, then)
 
 
+# The level meter and end of speech for the assistant window (docs/VOICE.md), measured on the WAV the recorder is writing: no
+# second recorder. The speech test follows the earlier overlay's: a 20 ms window is loud when its RMS is above both 150 and
+# three times the adaptive noise floor, and speech is heard after 0.1 s of loud windows, so a click is not speech.
+# The floor follows quiet windows; noise that is loud from the start (or a fan that starts) would never be quiet, so
+# once HISTORY seconds are measured the floor is also at least the quietest window among them: speech always dips.
+WINDOW, SPAN, LOOKBACK, HISTORY = 0.02, 0.2, 10.0, 2.0  # LOOKBACK: the longest voice_stop_on_pause
+LOUD, FLOOR, FULL, VOICED = 150, 80.0, 4000, 0.1
+# One recording is measured at a time; callers may poll from several threads.
+_measured, _measuring = {}, threading.Lock()
+
+
+def _rms(samples):
+    return (sum(map(mul, samples, samples)) / len(samples)) ** 0.5 if samples else 0.0
+
+
+def _layout(handle):
+    """(offset of the sound, frames per second, channels) for 16-bit PCM, else None. While pw-record is writing, the
+    RIFF and data sizes can be placeholders, so only the data chunk's position is used and the file size says how much
+    sound there is."""
+    head = handle.read(4096)
+    if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+        return None
+    pos, fmt = 12, None
+    while pos + 8 <= len(head):
+        kind, size = head[pos:pos + 4], int.from_bytes(head[pos + 4:pos + 8], "little")
+        if kind == b"data":
+            return (pos + 8, *fmt) if fmt else None
+        if kind == b"fmt ":
+            body = head[pos + 8:pos + 8 + size]
+            if len(body) < 16:
+                return None
+            tag, channels, rate, _, align, bits = struct.unpack("<HHIIHH", body[:16])
+            if tag == 0xFFFE and len(body) >= 26:        # WAVE_FORMAT_EXTENSIBLE: the real format leads its sub-format GUID
+                tag = int.from_bytes(body[24:26], "little")
+            if tag != 1 or bits != 16 or align != 2 * channels or not 1 <= channels <= 8 or not 1000 <= rate <= 384000:
+                return None
+            fmt = (rate, channels)
+        pos += 8 + size + (size & 1)
+    return None
+
+
+def _level(path, ident):
+    """{"level", "quiet"} for the recording being written, or {} when it is not (yet) 16-bit PCM. Reads at most the last
+    LOOKBACK seconds; whether speech was heard earlier is remembered between calls, so long silences are not re-read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return {}
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not (layout := _layout(handle)):
+            return {}
+        start, rate, channels = layout
+        total = max(0, info.st_size - start) // (2 * channels)       # whole frames on disk; a partial one is still arriving
+        window = max(1, round(rate * WINDOW))
+        with _measuring:
+            seen = _measured.get("now")
+            if not seen or seen["key"] != (str(path), ident) or seen["done"] > total:
+                seen = {"key": (str(path), ident), "done": 0, "floor": FLOOR, "voiced": 0.0, "last": None,
+                        "recent": deque(maxlen=round(HISTORY / WINDOW))}
+            # Sound nobody polled for more than LOOKBACK seconds is skipped; it can no longer end a pause in time.
+            first = max(seen["done"], total - int(rate * LOOKBACK))
+            begin = min(first, max(0, total - int(rate * SPAN)))
+            handle.seek(start + begin * 2 * channels)
+            samples = array("h")
+            samples.frombytes(handle.read((total - begin) * 2 * channels))
+            if sys.byteorder == "big":
+                samples.byteswap()
+            total = begin + len(samples) // channels    # the file can be cut short between fstat and read
+            done = first
+            while done + window <= total:
+                loud = _rms(samples[(done - begin) * channels:(done + window - begin) * channels])
+                recent = seen["recent"]
+                recent.append(loud)
+                floor = max(seen["floor"], min(recent)) if len(recent) == recent.maxlen else seen["floor"]
+                if loud > max(LOUD, 3 * floor):
+                    seen["voiced"] += window / rate
+                    if seen["voiced"] >= VOICED or seen["last"] is not None:
+                        seen["last"] = done + window
+                else:
+                    seen["voiced"] = max(0.0, seen["voiced"] - window / rate)
+                    seen["floor"] = 0.96 * seen["floor"] + 0.04 * loud
+                done += window
+            seen["done"] = done
+            _measured["now"] = seen
+            quiet = (total - seen["last"]) / rate if seen["last"] is not None else 0.0
+        level = _rms(samples[max(0, len(samples) - int(rate * SPAN) * channels):])
+        return {"level": round(min(1.0, level / FULL), 3), "quiet": round(quiet, 2)}
+
+
 def status(env=None):
-    """{"state": off | idle | starting | listening | transcribing, "mode", "seconds", "note"} for the bar. Never raises."""
+    """{"state": off | idle | starting | listening | transcribing, "mode", "seconds", "note"} for the bar, with "id" while
+    a recording is current (so a caller can tell whether it is the one it started; it only names the file in the private
+    runtime folder), and while listening "level" (0..1) and "quiet" (seconds since speech; 0 until speech is heard) when
+    the audio is readable. Never raises."""
     state = {"state": "idle", "mode": "", "seconds": 0, "note": ""}
     try:
         env = os.environ if env is None else env
@@ -451,7 +554,11 @@ def status(env=None):
         if not cfg["voice_enabled"] or config.paused(cfg):
             return {**state, "state": "off", "note": note_of(read(base)) if base else ""}
         if data := current(base):
-            return {**state, "state": data["state"], "mode": data["mode"], "seconds": int(min(max(0, clock() - data["since"]), 86400))}
+            state = {**state, "state": data["state"], "mode": data["mode"], "seconds": int(min(max(0, clock() - data["since"]), 86400)),
+                     "id": data["id"]}
+            if data["state"] == "listening":
+                state.update(_level(audio(base, data["id"]), data["id"]))
+            return state
         state["note"] = note_of(read(base)) if base else ""
     except Exception:
         pass

@@ -285,7 +285,12 @@ Saved conversations remain available the next time you start the engine.
 
 For a desktop toggle that also stops ongoing work, create the configured
 pause file, then run `wi voice cancel`, `wi release` and `wi-assistant --quit`.
-Remove the file to resume.
+Remove the file to resume. With the
+[login preload](ASSISTANT.md) (`assistant.preload`) on, also run
+`systemctl --user start wi-assistant` when resuming: `--quit` closed the
+preloaded window and the service only restarts after a crash, so without it
+the next press starts the window cold. `wi release` alone leaves the window
+running; a hidden window holds no model and never starts the engine itself.
 
 `wi warm` does the opposite of release for the model: it loads the question
 model now so the first question does not wait for it.

@@ -94,3 +94,16 @@
 .assistant button.picture-button:hover { outline: 2px solid @wi_base0C; }
 .assistant .picture-preview { background: shade(@wi_base00, 0.58); }
 .assistant .picture-bar { background: @wi_base00; padding: 8px 12px; border-bottom: 1px solid @wi_base02; }
+
+/* Focus mode: the edge of a full-screen window breathes while the open conversation runs. The shadow covers the
+   whole window, so each change repaints all of it: only its colors change, in a few steps a second rather than every
+   frame, for as long as a run lasts (while a local model wants the GPU). With the desktop's animations off GTK runs no
+   CSS animation, and the rule's own shadow is a steady light. */
+@keyframes wi-breathe {
+  from { box-shadow: inset 0 0 0 2px alpha(@wi_base0C, 0.25), inset 0 0 28px alpha(@wi_base0C, 0.08); }
+  to { box-shadow: inset 0 0 0 2px alpha(@wi_base0C, 0.6), inset 0 0 28px alpha(@wi_base0C, 0.24); }
+}
+window.assistant.fullscreen.working {
+  box-shadow: inset 0 0 0 2px alpha(@wi_base0C, 0.45), inset 0 0 28px alpha(@wi_base0C, 0.16);
+  animation: wi-breathe 1.8s steps(6) infinite alternate;
+}

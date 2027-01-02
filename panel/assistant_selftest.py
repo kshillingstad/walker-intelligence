@@ -1,6 +1,7 @@
 """Drive the GTK window with the demo backend. Run with WI_ASSISTANT_SELFTEST=1 or hidden."""
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import time
@@ -266,6 +267,7 @@ def selftest(app, win, backend, shot):
         yield lambda: win.voice == "idle" and win.text() == "what is on workspace two", "spoken words land in the entry, unsent"
         check(len(calls("send")) == 2, "voice sends nothing by itself")
         win.buffer.set_text("")
+        yield from focus_mode()
         clipboard.set_content(Gdk.ContentProvider.new_for_value("Describe this"))
         win.entry.emit("paste-clipboard")
         yield lambda: win.text() == "Describe this", "the composer still pastes ordinary text"
@@ -1123,6 +1125,182 @@ def selftest(app, win, backend, shot):
         check(win.picker.get_popover() is win.model_menu, "the chat model menu returns to the chat toolbar")
         yield from private_hosts()
 
+    def focus_mode():
+        """Focus mode over the fake microphone (see FakeEngine.voice): --listen, Alt+S, stop-on-pause, Escape, recordings
+        started elsewhere or ending by themselves, the orb's place and the edge light."""
+        words, sent, starts = "what is on workspace two", len(calls("send")), backend.heard.count("start")
+        alt_s = lambda: win.key(None, Gdk.KEY_s, 0, Gdk.ModifierType.ALT_MASK)
+
+        def lay(width):
+            root = win.win.get_child()
+            root.measure(Gtk.Orientation.HORIZONTAL, -1)
+            root.measure(Gtk.Orientation.VERTICAL, width)
+            root.allocate(width, 740, -1, None)
+            return True
+        win.do("listen", {})
+        yield lambda: win.voice == "listening" and win.mic.has_css_class("recording"), "--listen starts the window's own recording"
+        check(backend.heard.count("start") == starts + 1 and win.meter.get_visible() and not win.orb.get_visible(), "the ordinary window shows a meter, not the orb")
+        win.do("listen", {})
+        check(backend.heard.count("start") == starts + 1 and win.voice == "listening", "--listen while it listens starts nothing")
+        yield lambda: win.meter.level > 0.3, "the meter follows the voice"
+        alt_s()
+        yield lambda: win.voice == "idle" and win.text() == words, "Alt+S stops it: the words land in the input"
+        check(len(calls("send")) == sent and backend.heard[-1] == "stop" and not win.meter.get_visible(), "nothing is sent by itself")
+        win.buffer.set_text("")
+        backend.stop_on_pause = 0.5
+        win.load_focus()
+        yield lambda: win.focus["stop_on_pause"] == 0.5, "stop-on-pause is read from the settings"
+        alt_s()
+        yield lambda: win.voice == "listening", "Alt+S starts a recording"
+        yield lambda: win.voice == "idle" and win.text() == words, "a pause ends it by itself, the words in the input"
+        check(len(calls("send")) == sent and backend.heard[-2:] == ["start", "stop"], "a pause sends nothing either")
+        win.buffer.set_text("")
+        shown, toggle = win.win.get_visible(), {"action": "toggle", "session": None, "snapshot": None}
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens again"
+        win.do("hide", {**toggle, "listen": True})
+        check(win.voice == "transcribing" and win.win.get_visible() == shown, "the one hotkey pressed again stops the recording, not hiding the window")
+        yield lambda: win.voice == "idle" and win.text() == words, "its words land in the input"
+        check(backend.heard[-1] == "stop" and len(calls("send")) == sent, "and nothing is sent")
+        win.buffer.set_text("")
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens again"
+        ident = backend.recording["id"]
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        yield lambda: backend.heard[-1] == "cancel" and backend.recording is None, "Escape cancels the window's own recording"
+        check(win.voice == "idle" and win.win.get_visible() == shown and win.text() == "" and backend.named == ident, "by its id, and does nothing else")
+        cancels = backend.heard.count("cancel")
+        win.speak()
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        check(backend.heard.count("cancel") == cancels and win.voice == "idle", "Escape while it starts asks nothing yet: it may be someone else's")
+        yield lambda: backend.heard.count("cancel") == cancels + 1 and backend.recording is None, "and cancels it once the reply shows it is the window's"
+        check(win.voice == "idle" and not win.meter.get_visible() and win.begun is None and backend.named, "by its id; the mic is back at rest")
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens once more"
+        win.do("hide", toggle)
+        check(win.voice == "transcribing" and not win.win.get_visible(), "a plain --toggle that hides ends the window's own recording first")
+        yield lambda: win.voice == "idle" and win.text() == words, "its words land in the input of the hidden window"
+        check(backend.heard[-1] == "stop" and backend.recording is None and len(calls("send")) == sent, "and nothing is sent")
+        win.buffer.set_text("")
+        if not app.hidden:
+            win.do("present", {})
+        win.speak()
+        win.do("hide", toggle)
+        check(win.voice == "idle" and not win.win.get_visible() and backend.heard[-1] == "start", "a plain --toggle while it starts hides and gives it up")
+        yield lambda: win.begun is None and backend.recording is None and backend.heard[-1] == "cancel", "the hidden window never keeps it running"
+        if not app.hidden:
+            win.do("present", {})
+        win.speak()
+        yield lambda: win.voice == "listening", "the mic listens yet again"
+        stops = backend.heard.count("stop")
+        backend.recording = {"since": None, "mode": "type", "id": "0badc0de"}      # it ended elsewhere, and a key's runs now
+        yield lambda: win.voice == "idle" and "Another one" in win.note.get_text(), "a status naming another recording ends the window's"
+        check(backend.heard.count("stop") == stops and backend.heard[-1] == "start" and backend.recording["id"] == "0badc0de",
+              "and that one is neither stopped nor cancelled")
+        backend.recording = None
+        backend.elsewhere = "type"
+        alt_s()
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        yield lambda: win.begun is None, "a start given up at once is answered"
+        check(backend.heard[-1] == "start" and backend.recording and backend.recording["since"] is None and win.voice == "idle",
+              "Escape while it starts never cancels a recording someone else started")
+        alt_s()
+        yield lambda: win.voice == "idle" and "already running" in win.note.get_text(), "a recording someone else started is not taken over"
+        check(win.orb.tone == "off" and not win.meter.get_visible(), "nothing of it is shown as the window's")
+        win.do("hide", {**toggle, "listen": True})
+        check(backend.heard[-1] == "start" and backend.recording and not win.win.get_visible(), "the hotkey leaves it alone and hides the window")
+        if not app.hidden:
+            win.do("present", {})
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        check(backend.heard[-1] == "start" and backend.recording and not win.win.get_visible(), "Escape neither stops nor cancels it, it hides the window")
+        if not app.hidden:
+            win.do("present", {})
+        backend.elsewhere = backend.recording = None
+        backend.ends = "The recording reached its time limit and was discarded."
+        win.speak()
+        yield lambda: win.voice == "idle" and win.note.get_text() == backend.ends, "a recording that ends by itself says why"
+        backend.ends, real, backend.voice = None, backend.voice, refuse
+        win.speak()
+        yield lambda: win.voice == "idle" and "busy" in win.note.get_text() and win.orb.tone == "error", "a start that fails shows it"
+        backend.voice = real
+        yield lambda: win.orb.tone == "off", "briefly"
+
+        full, asked = [False], []                             # the compositor's part: no window is ever full screen here
+        win.full = lambda: full[0]
+        win.win.present = lambda: asked.append("present") or app.hidden or Gtk.Window.present(win.win)
+        win.win.fullscreen, win.win.unfullscreen = (lambda: asked.append("full")), (lambda: asked.append("leave"))
+        backend.focus = True
+        win.do("present", {})
+        yield lambda: win.focus["focus"] and asked == ["present", "full"], "focus mode shows the window full screen"
+        full[0] = True
+        win.search.set_text("zz")
+        win.searched()
+        win.refit()
+        check(not win.sidebar.get_visible(), "with the conversation list folded away")
+        check(win.search.get_text() == "" and not win.query, "and no search left filtering it unseen")
+        win.key(None, Gdk.KEY_f, 0, Gdk.ModifierType.CONTROL_MASK)
+        check(win.switch.get_visible() and not ((f := win.win.get_focus()) and f.is_ancestor(win.sidebar)), "Ctrl+F opens the switcher instead of the hidden search")
+        win.key(None, Gdk.KEY_f, 0, Gdk.ModifierType.CONTROL_MASK)
+        check(win.switch.get_visible(), "and leaves it open")
+        win.key_switcher()
+        if app.hidden:
+            lay(1902)
+            yield lambda: win.orb.get_visible() and lay(1902), "a wide full-screen window has a place for the orb"
+            (ok, place), column = win.orb.compute_bounds(win.frame), win.scroller.compute_bounds(win.frame)[1]
+            check(ok and place.get_width() >= 120 and place.get_x() > column.get_x() + column.get_width() and place.get_x() + place.get_width() <= 1902,
+                  f"right of the conversation column: {place.get_x()}+{place.get_width()}")
+            lay(3440)
+            (ok, place), side = win.orb.compute_bounds(win.frame), (3440 + 1040) // 2        # the column at its widest, centred
+            check(ok and (place.get_width(), place.get_height()) == (420, 220) and place.get_x() - side == 3440 - place.get_x() - place.get_width(),
+                  f"no bigger than the orb itself, centred in the space: {place.get_x()}+{place.get_width()}x{place.get_height()}")
+            lay(1902)
+            check(win.orb.tone == "off" and not win.orb.tick and not win.orb.fade, "an idle orb draws nothing")
+        win.speak()
+        yield lambda: win.voice == "listening" and win.orb.tone == "listening" and win.orb.level > 0.3, "the orb follows the voice"
+        check(not app.hidden or not win.meter.get_visible(), "and the meter stays away")
+        yield lambda: win.voice == "idle" and win.orb.tone == "off" and win.text() == words, "a pause ends it and the orb goes out"
+        win.buffer.set_text("")
+        win.event({"type": "running", "session": win.current}, win.client)
+        check(win.current and win.win.has_css_class("working") and win.win.has_css_class("fullscreen"), "a running conversation lights the edge")
+        win.event({"type": "idle", "session": win.current}, win.client)
+        check(not win.win.has_css_class("working"), "and the light goes out when it ends")
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        check(not win.win.get_visible() and "leave" not in asked, "Escape hides a focus-mode window at once")
+        # A login preload (--hidden, the first call only): built unseen, it starts the engine and reads focus mode.
+        backend.up, full[0], win.focus = False, False, {"focus": False, "stop_on_pause": 0.0}
+        backend.client.queue.put({"type": "down"})
+        yield lambda: win.state == "down" and win.client is None and not win.connecting, "the engine has stopped"
+        asked.clear()
+        starts = backend.heard.count("start")
+        win.do("preload", model.parse_args(["--hidden"]))
+        yield lambda: win.state == "up" and win.client is backend.client and win.focus["focus"], "a preload starts the engine and reads focus mode"
+        check(backend.up and not asked and not win.win.get_visible() and win.voice == "idle" and backend.heard.count("start") == starts,
+              "without showing the window, going full screen or listening")
+        for step in model.steps_for(model.parse_args(["--toggle"]), win.win.get_visible(), win.win.is_active()):
+            win.do(step, model.parse_args(["--toggle"]))
+        check(asked == ["present", "full"], "the next press shows the preloaded window full screen at once")
+        full[0] = True
+        yield lambda: not win.sidebar.get_visible() and win.win.has_css_class("fullscreen"), "with the conversation list folded away"
+
+        class Handed:                                       # a later `wi-assistant --hidden`, as the session bus hands it over
+            def get_arguments(self):
+                return ["wi-assistant", "--hidden"]
+
+            def printerr_literal(self, text):
+                raise AssertionError(text)
+        client, shown = win.client, win.win.get_visible()
+        check(app.do_command_line(Handed()) == 0 and asked == ["present", "full"] and win.win.get_visible() == shown == (not app.hidden)
+              and win.client is client and not win.connecting, "--hidden handed to the running window changes nothing")
+        full[0], backend.focus, backend.stop_on_pause = False, False, 0.0
+        win.load_focus()
+        yield lambda: not win.focus["focus"] and win.sidebar.get_visible() and not win.win.has_css_class("fullscreen"), "out of full screen the list comes back"
+        if app.hidden:
+            lay(1080)
+            yield lambda: not win.orb.get_visible(), "and the orb's place goes"
+        del win.full, win.win.present, win.win.fullscreen, win.win.unfullscreen
+        if not app.hidden:
+            win.do("present", {})
+
     def private_hosts():
         # Use only the demo engine. Capture the binding exactly as the real client would receive it.
         client, routed = backend.client, []
@@ -1249,7 +1427,7 @@ def selftest(app, win, backend, shot):
     def end(code, line):
         print(line, file=sys.stderr if code else sys.stdout, flush=True)
         app.code = code
-        win.shutdown()
+        os.kill(os.getpid(), signal.SIGTERM)                # as systemd stops the preload service: the window closes as Close does
         return False
 
     def tick():

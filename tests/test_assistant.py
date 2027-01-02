@@ -917,7 +917,7 @@ class Attachments(unittest.TestCase):
 
 class CommandLine(unittest.TestCase):
     def test_parsing(self):
-        base = {"action": "show", "session": None, "snapshot": None, "image": None}
+        base = {"action": "show", "session": None, "snapshot": None, "image": None, "listen": False}
         self.assertEqual(m.parse_args([]), base)
         self.assertEqual(m.parse_args(["--session", "ses_abc123"]), {**base, "session": "ses_abc123"})
         self.assertEqual([m.parse_args([flag])["action"] for flag in ("--new", "--toggle", "--quit", "--version", "--help")], ["new", "toggle", "quit", "version", "help"])
@@ -945,6 +945,19 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(steps(["--quit"], False, False), ["quit"])
         self.assertEqual(steps(["--snapshot", "/tmp/example/w.png"]), ["present", "snapshot"])
         self.assertEqual(steps(["--toggle", "--snapshot", "/tmp/example/w.png"]), ["hide"])
+
+    def test_hidden_goes_alone_and_only_preloads(self):
+        base = {"action": "show", "session": None, "snapshot": None, "image": None, "listen": False}
+        self.assertEqual(m.parse_args(["--hidden"]), {**base, "action": "hidden"})
+        for bad in (["--hidden", "--toggle"], ["--toggle", "--hidden"], ["--hidden", "--listen"], ["--listen", "--hidden"], ["--hidden", "--new"],
+                    ["--quit", "--hidden"], ["--hidden", "--session", "ses_abc123"], ["--hidden", "--snapshot", "/tmp/example/w.png"],
+                    ["--image=a fox", "--hidden"], ["--hidden", "--hidden"], ["--hidden", "--help"], ["--version", "--hidden"]):
+            with self.assertRaises(ValueError, msg=bad) as caught:
+                m.parse_args(bad)
+            self.assertIn("--hidden", str(caught.exception), bad)
+        self.assertIn("--hidden", m.USAGE_TEXT)
+        for visible, active in ((False, False), (True, False), (True, True)):       # never shows, raises or hides the window
+            self.assertEqual(m.steps_for(m.parse_args(["--hidden"]), visible, active), ["preload"])
 
 
 LOCAL_WORK = f"{m.engine.PROVIDER}/example:9b"

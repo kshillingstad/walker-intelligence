@@ -22,7 +22,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gtk, Pango
 
 from panel import assistant_model as model
-from panel import pictures, theme
+from panel import orb, pictures, theme
 from wi import config, engine
 from wi.result import WiError
 
@@ -31,6 +31,7 @@ VERT, CHUNK, PICTURE, THUMB = Gtk.Orientation.VERTICAL, 40, (460, 340), 56
 MODS = (("Ctrl", Gdk.ModifierType.CONTROL_MASK), ("Shift", Gdk.ModifierType.SHIFT_MASK), ("Alt", Gdk.ModifierType.ALT_MASK))
 DOCUMENTS = ("txt", "md", "markdown", "rst", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "ini", "log", "xml", "html", "py", "sh", "nix", "js",
              "ts", "c", "h", "rs", "go", "sql", "pdf", "docx", "odt")
+ROOM = 160                                                  # the least width kept right of the column for the orb
 STATES = {"down": "The assistant engine is not running.", "starting": "Starting the engine…",
           "paused": "Intelligence is paused. Turn it back on to ask.", "checking": ""}
 
@@ -57,6 +58,12 @@ def one_line_label():
 def say(label, text):
     label.set_text(text)
     label.set_tooltip_text(text)
+
+
+def ours(started):
+    """A voice start's reply that made the window a recording of its own: not one already running (someone else's, or a
+    given-up one of the window's that is being ended), and one whose words come back here."""
+    return isinstance(started, dict) and not started.get("already") and started.get("mode", "print") == "print"
 
 
 def set_markup(label, markup):
@@ -698,6 +705,12 @@ class Window:
         self.found_versions, self.version, self.seed, self.thumbs = [], None, None, {}      # the refine strip
         self.identity, self.resynced, self.wait, self.retry_at = None, False, 2, 0         # which engine this is; looking for it again
         self.over, self.sheet_kind, self.sheet_lines = None, None, []
+        # Voice: which start of the window's own recording is current (a reply for an older one is dropped), the level
+        # poll and whether a reading is in flight; focus mode as config gives it; whether the orb has its place; the
+        # id wi.voice gave the window's recording, and a start still on its way (its thread, and its reply once back).
+        self.take, self.poll, self.polling, self.room = 0, 0, False, False
+        self.own, self.begun = None, None
+        self.focus = {"focus": False, "stop_on_pause": 0.0}
         self.win = Gtk.ApplicationWindow(application=app, title="Assistant", default_width=1080, default_height=740)
         self.win.add_css_class("assistant")
         Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
@@ -707,13 +720,19 @@ class Window:
         root = Gtk.Box()
         self.over = Gtk.Overlay(child=root)
         self.win.set_child(self.over)
-        root.append(self.build_sidebar())
+        self.sidebar = self.build_sidebar()
+        root.append(self.sidebar)
         # On tiled desktops the window can span a monitor. Keep the transcript, input and
         # approvals on one centered column, without increasing the minimum window width.
-        frame = Gtk.Overlay(hexpand=True, child=Gtk.Box())
+        self.frame = frame = Gtk.Overlay(hexpand=True, child=Gtk.Box())
         pane = self.build_pane()
         frame.add_overlay(pane)
         frame.set_measure_overlay(pane, True)
+        self.orb = orb.Orb()                                    # focus mode's, right of the column (see position_pane)
+        self.orb.set_content_width(orb.shape.MIN_WIDTH)         # its place decides its size: never less than it can draw
+        self.orb.set_content_height(orb.shape.MIN_HEIGHT)
+        self.orb.set_visible(False)
+        frame.add_overlay(self.orb)
         frame.connect("get-child-position", self.position_pane)
         root.append(frame)
         self.build_overlays()
@@ -728,9 +747,11 @@ class Window:
         self.win.connect("close-request", lambda _: self.shutdown() or True)
         self.win.connect("map", self.name_surface)                # after GTK has set its own, before the first frame
         self.win.connect("notify::suspended", self.visibility_changed)
+        self.win.connect("notify::fullscreened", lambda *_: self.refit())
         self.set_state("checking")
         self.draw()
         self.load_settings()
+        self.load_focus()
         self.load_models()
         self.load_work_models()
         self.connect()
@@ -748,11 +769,25 @@ class Window:
 
     # -- building
 
-    @staticmethod
-    def position_pane(frame, child, rect):
-        rect.width = min(frame.get_width(), 1040)
-        rect.height = frame.get_height()
-        rect.x, rect.y = (frame.get_width() - rect.width) // 2, 0
+    def position_pane(self, frame, child, rect):
+        """The column, centred; in a wide full-screen window also the orb's place right of it, kept at least ROOM wide
+        (the column narrows for it only between 1200 and 1360 pixels) and at most the orb's own size, centred in the
+        space. The place comes and goes with the width, so the orb is shown or hidden after this layout, not during it."""
+        width, height = frame.get_width(), frame.get_height()
+        room = self.full() and width >= 1200
+        if room != self.room:
+            self.room = room
+            GLib.idle_add(lambda: self.show_level() and False)
+        wide = min(width - 2 * ROOM if room else width, 1040)
+        left = (width - wide) // 2
+        if child is self.orb:
+            space = width - left - wide - 24
+            rect.width = max(min(space, orb.shape.WIDTH), orb.shape.MIN_WIDTH)
+            rect.x = left + wide + 12 + max(space - rect.width, 0) // 2
+            rect.height = max(min(height, rect.width * 11 // 21), orb.shape.MIN_HEIGHT)     # the orb's own proportions
+            rect.y = (height - rect.height) // 2
+        else:
+            rect.x, rect.y, rect.width, rect.height = left, 0, wide, height
         return True
 
     def build_sidebar(self):
@@ -1016,13 +1051,15 @@ class Window:
         self.imaging = Gtk.ToggleButton(label="Image", tooltip_text="Draw from your exact words on this device. Turn off to return to chat.")
         self.imaging.add_css_class("image-mode")
         self.imaging.connect("toggled", lambda b: self.set_image_mode(b.get_active()))
-        self.mic = icon_button("audio-input-microphone-symbolic", "Mic", "Speak (press again to stop)", self.speak)
+        self.mic = icon_button("audio-input-microphone-symbolic", "Mic", "Speak (press again to stop) · Alt+S", self.speak)
+        self.meter = orb.Meter()                                # the level while the window's recording listens, without the orb
+        self.meter.set_visible(False)
         self.stop = icon_button("media-playback-stop-symbolic", "Stop", "Stop answering", self.abort)
         self.go = icon_button("go-up-symbolic", "Send", "Send (Enter)", self.send)
         box.append(over)
         self.go.add_css_class("suggested-action")
         self.stop.add_css_class("destructive-action")
-        for w in (self.attach, self.imaging, self.picker, self.worker, self.preset_menu, Gtk.Box(hexpand=True), self.mic, self.stop, self.go):
+        for w in (self.attach, self.imaging, self.picker, self.worker, self.preset_menu, Gtk.Box(hexpand=True), self.meter, self.mic, self.stop, self.go):
             w.set_valign(Gtk.Align.CENTER)
             line.append(w)
         box.append(line)
@@ -1183,7 +1220,9 @@ class Window:
                 result, error = None, WiError("failed", "That did not work.")
             if done and not self.closed:
                 GLib.idle_add(lambda: done(result, error) and False)
-        Thread(target=run, daemon=True).start()
+        thread = Thread(target=run, daemon=True)
+        thread.start()
+        return thread
 
     def say(self, text=""):
         self.note.set_text(model.one_line(text, 300))
@@ -1305,6 +1344,7 @@ class Window:
 
     def controls(self):
         busy = self.busy()
+        (self.win.add_css_class if busy else self.win.remove_css_class)("working")     # the edge light, full screen only (CSS)
         self.stop.set_visible(busy and (bool(self.current) or self.making))
         self.go.set_visible(not busy)
         self.go.set_sensitive(self.state != "paused" and not self.pasting and not self.switching
@@ -2724,7 +2764,10 @@ class Window:
         self.new()
 
     def key_search(self, _=None):
-        self.search.grab_focus()
+        """The list's search; with the list folded away (focus mode, full screen) the switcher, which searches them all."""
+        if self.sidebar.get_visible():
+            return self.search.grab_focus()
+        self.key_switcher() if not self.switch.get_visible() else self.switch_entry.grab_focus()
 
     def key_input(self, _=None):
         self.entry.grab_focus()
@@ -2778,18 +2821,24 @@ class Window:
                 self.show_sheet("capabilities", "What the assistant can do", [("Could not be read", [error.message])] if error else model.capability_page(caps, mode, self.review))
         self.work(self.backend.capabilities, done)
 
+    def key_speak(self, _=None):
+        self.speak()
+
     def key_fullscreen(self, _=None):
-        self.win.unfullscreen() if self.win.is_fullscreen() else self.win.fullscreen()
+        self.win.unfullscreen() if self.full() else self.win.fullscreen()
 
     def key_hide(self, _=None):
-        """Escape: close what is open on top (the switcher, a sheet), else hide the window. The program stays, and the
-        desktop's key or `wi-assistant` shows it again where it was."""
+        """Escape: cancel the window's own recording, else close what is open on top (the switcher, a sheet), else hide
+        the window. The program stays, and the desktop's key or `wi-assistant` shows it again where it was. In focus
+        mode it hides at once: the window comes back full screen anyway."""
+        if self.voice in ("starting", "listening"):
+            return self.cancel_voice()
         if self.preview.picture:
             return self.preview.close()
         if self.switch.get_visible() or self.sheet.get_visible():
             self.switch.set_visible(False)
             return self.close_sheet()
-        if self.win.is_fullscreen():
+        if self.full() and not self.focus["focus"]:
             return self.win.unfullscreen()
         self.win.set_visible(False)
 
@@ -3238,17 +3287,46 @@ class Window:
         self.work(job, done)
 
     def set_voice(self, state):
+        """The window's own recording only: one someone else started is never shown as the window's."""
         self.voice = state
         (self.mic.add_css_class if state == "listening" else self.mic.remove_css_class)("recording")
         self.mic.set_sensitive(state == "listening" or (state == "idle" and self.state != "paused"))
-        self.mic.set_tooltip_text({"idle": "Speak (press again to stop)", "starting": "Starting…", "listening": "Listening. Press to stop.",
+        self.mic.set_tooltip_text({"idle": "Speak (press again to stop) · Alt+S", "starting": "Starting…", "listening": "Listening. Press to stop.",
                                    "transcribing": "Transcribing…"}[state])
+        self.orb.set_tone({"idle": "off", "transcribing": "transcribing"}.get(state, "starting"))    # "listening" once sound arrives
+        if state != "listening":
+            self.orb.set_level(0)
+            self.meter.set_level(0)
+        self.show_level()
+
+    def show_level(self):
+        """The orb in its place in a wide full-screen window, else the meter beside the mic while the window listens."""
+        self.orb.set_visible(self.room)
+        self.meter.set_active(self.voice == "listening" and not self.room)
+        self.meter.set_visible(self.meter.active)
 
     def speak(self):
-        """Press to record, press again for the words: they land in the entry to be read and sent, never sent from here."""
-        def started(_, error):
-            self.set_voice("idle" if error else "listening")
-            self.say(f"{error.message} {error.hint}".strip() if error else "Listening…")
+        """Press to record, press again for the words: they land in the entry to be read and sent, never sent from here.
+        A recording someone else started (a push-to-talk key, `wi voice start`) is left to them: not listened to, not
+        stopped, not cancelled, and its words go where it was started for."""
+        def started(result, error):
+            self.begun = None
+            theirs = not ours(result)
+            if take != self.take:                               # given up while it started (Escape): end it if it is ours,
+                if not error and not theirs:                    # by its id, so a recording started since is left alone
+                    self.work(lambda: self.backend.voice("cancel", result.get("id")))
+                return
+            self.own = None if error or theirs else result.get("id")
+            self.set_voice("idle" if error or theirs else "listening")
+            if error:
+                self.orb.set_tone("error")
+                GLib.timeout_add(1500, lambda: (self.voice == "idle" and self.orb.set_tone("off")) and False)
+                return self.say(f"{error.message} {error.hint}".strip())
+            if theirs:
+                return self.say("A recording is already running; its words go where it was started.")
+            self.say("Listening…")
+            if not self.poll:
+                self.poll = GLib.timeout_add(100, self.listen_poll)
 
         def heard(result, error):
             self.set_voice("idle")
@@ -3261,15 +3339,91 @@ class Window:
             self.buffer.set_text((have.rstrip() + " " if have.strip() else "") + words)
             self.say()
             self.entry.grab_focus()
+        def begin():
+            reply["result"] = self.backend.voice("start")
+            return reply["result"]
         if self.voice == "idle":
+            take, reply = self.take + 1, {}
+            self.take = take
             self.set_voice("starting")
-            self.work(lambda: self.backend.voice("start"), started)
+            self.begun = (self.work(begin, started), reply)
         elif self.voice == "listening":
             self.set_voice("transcribing")
             self.say("Transcribing…")
             self.work(lambda: self.backend.voice("stop"), heard)
 
+    def listen_poll(self):
+        """Every 100 ms while the window's own recording listens, hidden or not (stop-on-pause still ends it): one
+        reading of `wi voice status` at a time, off the main loop."""
+        if self.voice != "listening" or self.closed:
+            self.poll = 0
+            return False
+        if not self.polling:
+            self.polling, take = True, self.take
+            self.work(lambda: self.backend.voice("status"), lambda status, error: self.listened(take, status, error))
+        return True
+
+    def listened(self, take, status, error):
+        """A reading: the level for the orb and the meter; quiet long enough stops as the mic does (the words land in
+        the input, unsent); a recording that ended without the window says why. A reading that names another
+        recording (an older wi.voice names none) means the window's own has ended."""
+        self.polling = False
+        if take != self.take or self.voice != "listening" or error or not isinstance(status, dict):
+            return
+        if status.get("state") in ("idle", "off"):              # the time limit, no microphone, the recorder failed, paused
+            self.take += 1
+            self.set_voice("idle")
+            return self.say(str(status.get("note") or "") or "The recording stopped.")
+        if status.get("id") and status["id"] != self.own:       # ended elsewhere, and someone else's runs now: never stop that
+            self.take += 1
+            self.set_voice("idle")
+            return self.say("The recording stopped. Another one is running now.")
+        level, quiet, pause = status.get("level"), status.get("quiet"), self.focus["stop_on_pause"]
+        if status.get("state") == "listening":
+            self.orb.set_tone("listening")
+        if type(level) in (int, float):
+            self.orb.set_level(level)
+            self.meter.set_level(level)
+        if pause > 0 and type(quiet) in (int, float) and quiet >= pause:
+            self.speak()
+
+    def cancel_voice(self):
+        """Only the window's own recording is cancelled, by its id. A start still on its way is ended when its reply
+        shows it is the window's (see speak): until then it may have joined someone else's, which is left alone."""
+        listening, own = self.voice == "listening", self.own
+        self.take += 1
+        self.set_voice("idle")
+        self.say("Recording cancelled.")
+        if listening:
+            self.work(lambda: self.backend.voice("cancel", own), lambda _, error: error and self.say(error.message))
+
     # -- the window itself
+
+    def full(self):
+        return self.win.is_fullscreen()
+
+    def load_focus(self, present=False):
+        """Focus mode and stop-on-pause, read at start and on each showing so a changed configuration applies when the
+        window comes back. Focus mode shows the window full screen."""
+        def done(found, error):
+            if isinstance(found, dict):
+                self.focus = {"focus": found.get("focus") is True, "stop_on_pause": float(found.get("stop_on_pause") or 0.0)}
+            if present and self.focus["focus"] and not self.full():     # the first showing, before the settings were known
+                self.win.fullscreen()
+            self.refit()
+        self.work(self.backend.focus_settings, done)
+
+    def refit(self):
+        """Full screen or not: focus mode folds the conversation list away while full screen (Ctrl+K and Ctrl+J still
+        reach every conversation). The orb's place follows in position_pane. GTK 4 sets the "fullscreen" class itself;
+        setting it here too keeps the edge light's rule (assistant.css) to what this window believes."""
+        folded = self.focus["focus"] and self.full()
+        self.sidebar.set_visible(not folded)
+        if folded and self.search.get_text():                   # a query nobody can see would filter Ctrl+J and Ctrl+Tab
+            self.search.set_text("")
+            self.searched()
+        (self.win.add_css_class if self.full() else self.win.remove_css_class)("fullscreen")
+        self.frame.queue_allocate()
 
     def do(self, step, opts):
         """One step of a command line (see model.steps_for)."""
@@ -3277,12 +3431,28 @@ class Window:
             if step == "raise":
                 self.win.set_visible(False)
             self.win.present()
+            if self.focus["focus"] and not self.full():
+                self.win.fullscreen()
+            self.load_focus(present=True)
             self.entry.grab_focus()
             self.unseen.discard(self.current)                   # it is on screen again: seen, and its safe requests may run
             self.fill()
             self.consider()
         elif step == "hide":
+            # A hidden window never keeps the mic open: the hotkey pressed again ends the window's own recording first,
+            # its words landing in the input. With --listen that is all it does, so the key that started it ends it (a
+            # press while it starts does nothing); a plain --toggle gives up a start on its way as Escape does.
+            if opts.get("listen") and self.voice in ("starting", "listening"):
+                return self.speak()
+            if self.voice == "listening":
+                self.speak()
+            elif self.voice == "starting":
+                self.cancel_voice()
             self.win.set_visible(False)
+        elif step == "preload":                                 # --hidden, the first call only: nothing shown, focused or heard
+            self.load_focus()
+            if not self.client:
+                self.connect(start=True)                        # the first press after login then finds the engine there
         elif step == "new":
             self.new()
         elif step == "image":                                   # after "new": the launcher's "image: …"
@@ -3296,6 +3466,9 @@ class Window:
                 self.send()
         elif step == "select":
             self.open(opts["session"])
+        elif step == "listen":                                  # after present or raise: what the mic does, unless it listens
+            if self.voice == "idle":
+                self.speak()
         elif step == "snapshot":
             GLib.timeout_add(700, lambda: self.snapshot(opts["snapshot"]) and False)
         elif step == "quit":
@@ -3341,8 +3514,11 @@ class Window:
         self.tmux_links.clear()
         self.web_links.clear()
         self.settings_writer.shutdown(wait=False)
-        if self.voice in ("starting", "listening"):
-            Thread(target=lambda: self.backend.voice("cancel")).start()
+        if self.begun:                                          # a start on its way: wait for it, past the window, and end it if ours
+            thread, reply = self.begun
+            Thread(target=lambda: (thread.join(10), ours(reply.get("result")) and self.backend.voice("cancel", reply["result"].get("id")))).start()
+        elif self.voice == "listening":
+            Thread(target=lambda: self.backend.voice("cancel", self.own)).start()
         in_flight = [path for job in self.jobs for path in job["temporary"]]
         for path in [c["path"] for c in self.chips if c.get("ours")] + self.shots + in_flight:
             Path(path).unlink(missing_ok=True)

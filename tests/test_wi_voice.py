@@ -153,14 +153,15 @@ class Base(unittest.TestCase):
 class Flow(Base):
     def test_start_stop_hands_the_words_to_the_front_door(self):
         self.configure(voice_device=1, voice_driver="/drivers/only-this.json")
-        self.assertEqual(self.listen(), {"state": "starting", "mode": "ask", "max_seconds": 30})
+        started = self.listen()
         wav, pid = self.wavs()[0], self.recorder()
+        self.assertEqual(started, {"state": "starting", "mode": "ask", "max_seconds": 30, "id": wav.name[6:-4]})
         self.assertRegex(wav.name, r"^voice-[0-9a-f]{8}\.wav$")
         self.assertEqual(Path(self.dir, "recorder.argv").read_text().splitlines(), ["--rate", "16000", str(wav)])
         for path, mode in ((wav, 0o600), (self.base / "voice.json", 0o600), (self.base, 0o700)):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
         self.assertEqual(os.getpgid(pid), pid)                       # its own process group
-        self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "ask", "seconds": 0, "note": ""})
+        self.assertEqual(voice.status(self.env), {"state": "listening", "mode": "ask", "seconds": 0, "note": "", "id": started["id"]})
 
         result = voice.finish(self.env)
         self.assertEqual(result, {"text": SPOKEN, "cancelled": False, "then": "ask", "note": "Sent"})
@@ -445,6 +446,15 @@ class Discard(Base):
         self.assertEqual((self.asked, Path(self.dir, "typed.json").exists()), ([], False))
         self.assertEqual(self.hooks()[2:5], ["transcribing:", "idle:Cancelled", "idle:"])
 
+    def test_cancel_with_an_id_discards_only_that_recording(self):
+        ident = self.listen("type")["id"]
+        self.assertEqual(voice.cancel(self.env, "0123abcd" if ident != "0123abcd" else "4567ef01"), {"state": "idle", "cancelled": False})
+        self.assertEqual((voice.status(self.env)["state"], len(self.wavs()), self.note()), ("listening", 1, ""))
+        self.assertEqual(voice.start(self.env, "print")["id"], ident)              # a repeat names the running one
+        self.assertEqual(voice.cancel(self.env, ident), {"state": "idle", "cancelled": True})
+        self.assertEqual((self.wavs(), self.note()), ([], "Cancelled"))
+        self.assertEqual(voice.cancel(self.env, ident), {"state": "idle", "cancelled": False})
+
     def test_cancel_before_the_transcriber_opens_the_audio(self):
         self.listen("type")
         transcribe = voice.transcribe
@@ -695,12 +705,12 @@ class Status(Base):
         idle = '{"state": "idle", "mode": "", "seconds": 0, "note": ""}\n'
         self.assertEqual(self.cli("status", "--json")[:2], (OK, idle))
         self.mic(0.4)
-        voice.start(self.env, "type")
-        self.assertEqual(json.loads(self.cli("status", "--json")[1]), {"state": "starting", "mode": "type", "seconds": 0, "note": ""})
+        ident = voice.start(self.env, "type")["id"]
+        self.assertEqual(json.loads(self.cli("status", "--json")[1]), {"state": "starting", "mode": "type", "seconds": 0, "note": "", "id": ident})
         self.assertTrue(wait(lambda: voice.status(self.env)["state"] == "listening"))
         with mock.patch.object(voice, "clock", lambda: time.time() + 7):
             code, out, _ = self.cli("status", "--json")
-            self.assertEqual((code, json.loads(out)), (OK, {"state": "listening", "mode": "type", "seconds": 7, "note": ""}))
+            self.assertEqual((code, json.loads(out)), (OK, {"state": "listening", "mode": "type", "seconds": 7, "note": "", "id": ident}))
             self.assertEqual(self.cli("status")[:2], (OK, "listening 7 s\n"))
         with mock.patch.object(config, "load", side_effect=RuntimeError("boom")):
             self.assertEqual(self.cli("status", "--json")[:2], (OK, idle))

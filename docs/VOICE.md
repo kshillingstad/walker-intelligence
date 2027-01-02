@@ -83,6 +83,29 @@ discarded", "The microphone did not start", "Could not transcribe",
 [change command](DESKTOP.md#a-status-bar-indicator) runs on every change of
 state and once more when a note expires.
 
+## Level and end of speech
+
+While the state is `listening`, `status` also reports `level` (0 to 1, the
+loudness of the last 200 ms) and `quiet` (seconds since the last speech, 0
+until speech has been heard in this recording). Both are measured on the
+16-bit WAV file the recorder is already writing, reading at most its last 10
+seconds; nothing else listens. A sound counts as speech after 0.1 s above the
+noise floor, so a click does not. The floor follows the quiet moments and,
+once 2 s are measured, is at least the quietest 20 ms of the last 2 s, so
+steady noise (a fan, a busy room) stops counting as speech. A reader that
+starts polling late only knows about speech in the last 10 seconds. The
+[assistant window](ASSISTANT.md#focus-mode) uses them for its meter and, when
+`voice_stop_on_pause` (`terminal.voice.stopOnPause`, 0.5 to 10 seconds,
+default off) is set, stops a recording it started once `quiet` reaches it. The
+words land in the input to check before sending; nothing is sent by itself.
+Push-to-talk keys and `wi voice stop` are unaffected. In Python, `start`
+returns the recording's `id` (a repeat returns the running one's), and
+`cancel(env, id)` discards only that recording, so the window never cancels
+one someone else started after its own ended. While a recording is current,
+`status` also reports its `id` (it only names the audio file in the private
+runtime folder), so the window can tell that the recording it reads is no
+longer its own and stop waiting for it, rather than stopping someone else's.
+
 ## What is kept
 
 - The audio is a single file of mode 0600 in `$XDG_RUNTIME_DIR/wi`

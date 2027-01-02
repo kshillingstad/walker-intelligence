@@ -200,6 +200,8 @@ def managed(env=None):
         # After a picture made directly in a conversation, ask its model whether the picture shows what was asked for.
         "image_check": data.get("image_check") is not False,
         "assistant_approval": choice(data.get("assistant_approval"), APPROVAL_MODES),
+        # Focus mode (docs/ASSISTANT.md): the assistant window opens full screen, voice first. Only true turns it on.
+        "assistant_focus": data.get("assistant_focus") is True,
         "image_dir": str(env.get("WI_IMAGE_DIR") or data.get("image_dir") or "~/Pictures/wi"),
         "image_models": data.get("image_models") if isinstance(data.get("image_models"), dict) else {},
         "image_timeout": data["image_timeout"] if type(data.get("image_timeout")) is int and 10 <= data["image_timeout"] <= 3600 else 300,
@@ -277,6 +279,8 @@ def managed(env=None):
         # Typing the words into the focused window: the text is appended as one argument, after "--" so it is never an option.
         "voice_type": argv_list(data.get("voice_type")) or ["wtype", "--"],
         "voice_type_space": data.get("voice_type_space") is not False,
+        # Seconds of quiet after speech after which the assistant window stops a recording it started. 0: off.
+        "voice_stop_on_pause": float(value) if type(value := data.get("voice_stop_on_pause")) in (int, float) and 0.5 <= value <= 10 else 0.0,
         # wi work: tasks handed to a sandboxed opencode run. Models as [{"name": "provider/model", "label", "remote"}] (default:
         # the local model), where results go, a Python with numpy, pandas and matplotlib, the sandbox program, a time limit
         # in seconds, and the folders whose files may be handed over (default: the home folder, never its hidden parts).

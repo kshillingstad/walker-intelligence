@@ -133,6 +133,13 @@
         terminal.enabledQueries = ["docker.*" "!docker.memory"];
       };
       chatConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext chatting.xdg.configFile."wi/config.json".text);
+      # The login preload: the window started hidden with the session, and never without the window itself.
+      preloaded = evaluate {
+        assistant.enable = true;
+        assistant.preload = true;
+      };
+      preloadUnit = preloaded.systemd.user.services.wi-assistant;
+      stray = evaluate {assistant.preload = true;};
       working = evaluate {
         terminal.enable = true;
         terminal.work.enable = true;
@@ -152,6 +159,14 @@
           allowReads = true;
         };
       };
+      # Focus mode and stop-on-pause; an out-of-range pause is refused here, since wi would quietly ignore it.
+      focused = evaluate {
+        terminal.enable = true;
+        terminal.assistant.focus = true;
+        terminal.voice.stopOnPause = 1.5;
+      };
+      focusConfig = builtins.fromJSON focused.xdg.configFile."wi/config.json".text;
+      refused = settings: builtins.any (each: !each.assertion) (evaluate (lib.recursiveUpdate {terminal.enable = true;} settings)).assertions;
       onDemandConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext onDemandTmux.xdg.configFile."wi/config.json".text);
       browsing = evaluate {
         terminal = {
@@ -297,7 +312,18 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? chat_open);
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? assistant_approval);
       assert builtins.length chatting.home.packages == 2;
+      assert !(chatConfig ? assistant_focus) && !(chatConfig ? voice_stop_on_pause);
+      assert focusConfig.assistant_focus && focusConfig.voice_stop_on_pause == 1.5;
+      assert !(refused {terminal.voice.stopOnPause = 1.5;}) && !(refused {terminal.voice.stopOnPause = 10;});
+      assert refused {terminal.voice.stopOnPause = 20;} && refused {terminal.voice.stopOnPause = 0.1;};
       assert chatConfig.assistant_approval == "auto";
+      assert !(chatting.systemd.user.services ? wi-assistant);
+      assert lib.hasSuffix "-wi-assistant-preload" preloadUnit.Service.ExecStart && preloadUnit.Service.KillMode == "process";
+      assert preloadUnit.Unit.X-RestartIfChanged == false;
+      assert preloadUnit.Service.Restart == "on-failure" && preloadUnit.Install.WantedBy == ["graphical-session.target"];
+      assert preloadUnit.Unit.After == ["graphical-session.target"] && preloadUnit.Unit.PartOf == ["graphical-session.target"];
+      assert builtins.all (each: each.assertion) preloaded.assertions;
+      assert builtins.any (each: !each.assertion && lib.hasInfix "assistant.preload" each.message) stray.assertions;
       assert chatConfig.model_cache
       == {
         registry = "192.168.1.20:9188";
