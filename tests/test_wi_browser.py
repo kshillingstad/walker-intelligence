@@ -887,6 +887,12 @@ class Serving(Case):
         self.assertEqual(self.fake.handshakes, 0)
         self.assertEqual(self.request("tools/call", {"name": "evaluate", "arguments": {}})["error"]["message"], "Unknown tool")
 
+    def test_one_shot_approval_timeout_is_independent_of_thread_scheduling(self):
+        with mock.patch.object(browser, "WS", side_effect=TimeoutError), self.assertRaises(WiError) as caught:
+            browser.check(self.env, wait=1)
+        self.assertEqual(caught.exception.code, "browser_approval")
+        self.assertIn("Approve the connection in Brave", caught.exception.message)
+
     def test_the_command_serves_over_stdio_and_checks_without_reading(self):
         env = {**self.env, "PYTHONPATH": str(ROOT), "PATH": os.environ.get("PATH", "")}
         lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),

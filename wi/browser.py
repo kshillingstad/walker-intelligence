@@ -1089,6 +1089,12 @@ def check(env=None, wait=CALL_WAIT):
     browser.cfg = cfg
     try:
         return {"tabs": len(browser.targets())}
+    except WiError as error:
+        # A one-shot check has the same deadline for the handshake and the
+        # waiting caller. Give the same next step whichever times out first.
+        if error.code == "browser_approval":
+            raise no("Approve the connection in Brave, then run the check again.", "", error.code) from None
+        raise
     except (OSError, Slow, Refused):
         raise no("The browser did not answer.") from None
     finally:

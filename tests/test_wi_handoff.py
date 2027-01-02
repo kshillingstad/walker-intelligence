@@ -138,7 +138,7 @@ class Case(unittest.TestCase):
     def argv(self, name=None, wait=True):
         """What the fake executables were started with. The app is started detached, so give it a moment."""
         deadline = time.monotonic() + (2 if wait else 0)
-        while wait and not self.log.exists() and time.monotonic() < deadline:
+        while wait and not (self.log.exists() and self.log.stat().st_size) and time.monotonic() < deadline:
             time.sleep(0.02)
         lines = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
         return [(n, a) for n, a, _ in lines if name in (None, n)]
@@ -431,6 +431,8 @@ class Cli(Case):
         self.service.agents = [{"id": name, "model": {"id": MODEL, "providerID": "ollama-local"}} for name in handoff.AUXILIARY]
         code, out, _ = self.cli("open", "tidy the readme")
         self.assertEqual(out, "Opened an OpenCode session in ~ on base:9b-32k (local). The text was sent.\n")
+        # Wait for the detached app to record its arguments before the fixture is removed.
+        self.assertEqual(self.argv("opencode-desktop"), [("opencode-desktop", ["opencode://session/ses_abc123"])])
 
     def test_json_envelope_project_by_path_and_suggestion(self):
         code, out, _ = self.cli("open", "--json", "--no-open", "--project", str(self.home / "code" / "falcon"), "x")
