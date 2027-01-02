@@ -38,6 +38,10 @@
             type = lib.types.listOf lib.types.package;
             default = [];
           };
+          home.sessionVariables = lib.mkOption {
+            type = lib.types.attrsOf lib.types.str;
+            default = {};
+          };
           xdg.configFile = lib.mkOption {
             type = lib.types.attrsOf lib.types.anything;
             default = {};
@@ -58,7 +62,7 @@
       };
       evaluateWith = args: settings:
         (lib.evalModules {
-          modules = [./nix/module.nix stub {_module.args = args // {inherit pkgs;};} {programs.workstation-intelligence = settings;}];
+          modules = [./nix/module.nix stub {_module.args = {inherit pkgs;} // args;} {programs.workstation-intelligence = settings;}];
         }).config;
       evaluate = evaluateWith {};
       rail =
@@ -160,6 +164,47 @@
           tmux.indexService = "desktop-memory.service";
         };
       };
+      # Distinct executables let us check the backend without evaluating unfree CUDA packages.
+      ollamaPkgs = lib.genAttrs ["ollama-cpu" "ollama-cuda" "ollama-vulkan"] (name: pkgs.writeShellScriptBin "ollama" "echo ${name}");
+      external = evaluate {
+        terminal.enable = true;
+        terminal.ollama.port = 11434;
+        terminal.ollama.model = "base:9b";
+      };
+      managed = overrides:
+        evaluateWith {pkgs = pkgs // ollamaPkgs;} {
+          terminal =
+            lib.recursiveUpdate {
+              enable = true;
+              ollama.model = "base:9b";
+              ollama.service.enable = true;
+            }
+            overrides;
+        };
+      cpu = managed {};
+      cuda = managed {
+        ollama.port = 11500;
+        ollama.service.gpu = true;
+      };
+      vulkan = managed {
+        ollama.service.gpu = true;
+        ollama.service.gpuBackend = "vulkan";
+      };
+      ollamaService = evaluated: evaluated.systemd.user.services.wi-ollama.Service;
+      valid = evaluated: lib.all (each: each.assertion) evaluated.assertions;
+      checkOllama = evaluated: package: port: let
+        service = ollamaService evaluated;
+        host = "127.0.0.1:${toString port}";
+        config = builtins.fromJSON evaluated.xdg.configFile."wi/config.json".text;
+      in
+        valid evaluated
+        && lib.elem package evaluated.home.packages
+        && service.ExecStart == "${lib.getExe package} serve"
+        && lib.elem "OLLAMA_NO_CLOUD=1" service.Environment
+        && lib.elem "OLLAMA_HOST=${host}" service.Environment
+        && evaluated.home.sessionVariables.OLLAMA_HOST == host
+        && config.ollama_port == port
+        && config.ollama_model == "base:9b";
       terminal = evaluate {
         terminal = {
           enable = true;
@@ -253,7 +298,8 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? assistant_approval);
       assert builtins.length chatting.home.packages == 2;
       assert chatConfig.assistant_approval == "auto";
-      assert chatConfig.model_cache == {
+      assert chatConfig.model_cache
+      == {
         registry = "192.168.1.20:9188";
         ollama_host = "model-server";
         hf_host = "model-server";
@@ -287,6 +333,30 @@
       assert (builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).browser_endpoint == "http://127.0.0.1:9333";
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? browser_local_addresses);
       assert (builtins.fromJSON browsing.xdg.configFile."wi/config.json".text).browser_local_addresses;
+      # An existing Ollama endpoint stays external. Only managed instances select a backend.
+      assert valid external;
+      assert external.home.packages == terminal.home.packages;
+      assert !(external.systemd.user.services ? wi-ollama);
+      assert !(external.home.sessionVariables ? OLLAMA_HOST);
+      assert (builtins.fromJSON external.xdg.configFile."wi/config.json".text).ollama_port == 11434;
+      assert !(valid (managed {enable = false;}));
+      assert !(valid (managed {ollama.model = "";}));
+      assert !(valid (managed {ollama.port = null;}));
+      assert !(valid (managed {ollama.port = 80;}));
+      assert !(valid (managed {
+        ollama.service.enable = false;
+        ollama.service.gpu = true;
+      }));
+      assert checkOllama cpu ollamaPkgs.ollama-cpu 11435;
+      assert checkOllama cuda ollamaPkgs.ollama-cuda 11500;
+      assert checkOllama vulkan ollamaPkgs.ollama-vulkan 11435;
+      assert lib.elem "CUDA_VISIBLE_DEVICES=-1" (ollamaService cpu).Environment;
+      assert lib.elem "OLLAMA_VULKAN=0" (ollamaService cpu).Environment;
+      assert lib.all (gpu: let
+        env = (ollamaService gpu).Environment;
+      in
+        !lib.elem "CUDA_VISIBLE_DEVICES=-1" env && !lib.elem "OLLAMA_VULKAN=0" env) [cuda vulkan];
+      assert lib.elem "OLLAMA_VULKAN=1" (ollamaService vulkan).Environment;
       assert !(terminal.systemd.user.services ? wi-tmux-index);
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? tmux_enabled);
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? tmux_discover_agents);
