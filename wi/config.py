@@ -16,6 +16,8 @@ HOST_ID = re.compile(r"[a-z][a-z0-9-]{0,23}")
 RESERVED_HOSTS = {"local", "unavailable"}  # On-device and removed-host entries in the chat picker.
 HOST_MODEL = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)?")
 PRESET = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+IMAGE_SIZES = {"square": (1024, 1024), "wide": (1344, 768), "tall": (768, 1344),
+               "desktop": (1536, 864), "ultrawide": (1728, 720)}
 APPROVAL_MODES = ("smart", "ask", "auto")  # Persistent modes only. "all" belongs to one open conversation.
 AGENT_ALLOW = ["docker ps*", "docker stats --no-stream*", "docker images*", "docker inspect*", "docker logs*", "docker port*",
               "nproc*", "lscpu*", "uname*", "uptime*", "free*", "df*", "du*", "ss *", "ip *", "who*", "sensors*", "nvidia-smi*",
@@ -183,6 +185,8 @@ def managed(env=None):
         "index_sources": argv_list(data.get("index_sources")),
         "ollama_port": port,
         "model_cache": dict(data["model_cache"]) if isinstance(data.get("model_cache"), dict) else {},
+        "model_installers": data["model_installers"] if isinstance(data.get("model_installers"), dict) else {},
+        "model_receiver": data["model_receiver"] if isinstance(data.get("model_receiver"), dict) else {},
         "ollama_model": env.get("WI_OLLAMA_MODEL") or data.get("ollama_model") or "",
         # Ask the model for every question, not only with --think. It loads on the discrete GPU on demand.
         "ollama_auto": (env.get("WI_OLLAMA_AUTO") or str(data.get("ollama_auto", ""))).lower() in ("1", "true"),
@@ -197,6 +201,8 @@ def managed(env=None):
         # Any names: "fast" is the default when it is there, else the first.
         "image_runner_presets": {k: argv_list(v) for k, v in presets.items() if isinstance(k, str) and PRESET.fullmatch(k) and argv_list(v)},
         "image_runner_options": preset_options(data.get("image_runner_options")),
+        # Desktop drafts may use a text-only on-device helper before rendering.
+        "image_enhance": data.get("image_enhance") is not False,
         # After a picture made directly in a conversation, ask its model whether the picture shows what was asked for.
         "image_check": data.get("image_check") is not False,
         "assistant_approval": choice(data.get("assistant_approval"), APPROVAL_MODES),

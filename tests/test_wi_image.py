@@ -67,7 +67,8 @@ class Case(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name) / "pics"
         self.cfg = Path(self.tmp.name) / "config.json"
-        self.env = {"WI_CONFIG": str(self.cfg), "WI_IMAGE_DIR": str(self.dir), "WI_OLLAMA_PORT": "11435"}
+        self.env = {"WI_CONFIG": str(self.cfg), "WI_IMAGE_DIR": str(self.dir), "WI_OLLAMA_PORT": "11435",
+                    "XDG_CONFIG_HOME": str(self.cfg.parent / "config")}
         self.write({})
         self.now = 0.0
         self.sleeps = []
@@ -372,9 +373,19 @@ class Cli(Case):
 
 # Stands in for sd-cli. Each run appends its arguments to calls.jsonl and acts out the next step of plan.json.
 PROGRAM = """#!{python} -I
-import json, os, resource, signal, sys, time
+import json, os, re, resource, signal, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
+name = ""
 given = [sys.argv[n + 1] for n, a in enumerate(sys.argv[:-1]) if a in ("-i", "-r")]
+if "--lora-model-dir" in sys.argv:
+    folder = sys.argv[sys.argv.index("--lora-model-dir") + 1]
+    prompt = sys.argv[sys.argv.index("-p") + 1]
+    name = re.match(r"<lora:([0-9]+):[0-9.]+>", prompt)[1]
+    assert folder == "/proc/self/fd" and prompt.count("<lora:") == 1
+    with open(os.path.join(folder, name), "rb") as adapter:
+        assert os.fstat(adapter.fileno()).st_nlink == 0
+        header = json.loads(adapter.read(int.from_bytes(adapter.read(8), "little")))
+        assert len(header) == 3 and adapter.read() == bytes(32)
 with open(os.path.join(here, "calls.jsonl"), "a") as f:
     f.write(json.dumps({{"argv": sys.argv[1:], "pid": os.getpid(), "group": os.getpgid(0), "cwd": os.getcwd(),
                         "core": resource.getrlimit(resource.RLIMIT_CORE)[0],
@@ -383,9 +394,9 @@ plan = json.load(open(os.path.join(here, "plan.json")))
 step = plan[min(sum(1 for _ in open(os.path.join(here, "calls.jsonl"))), len(plan)) - 1]
 if step.get("deaf"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
-sys.stdout.write(step.get("out", ""))
+sys.stdout.write(step.get("out", "").replace("@FD@", name))
 sys.stdout.flush()
-sys.stderr.write(step.get("err", ""))
+sys.stderr.write(step.get("err", "").replace("@FD@", name))
 sys.stderr.flush()
 if step.get("partial"):
     open(sys.argv[-1], "wb").write(b"\\x89PN")
@@ -425,7 +436,7 @@ class RunnerCase(unittest.TestCase):
         self.run_dir = self.root / "run"                        # never the session's own runtime directory
         self.run_dir.mkdir(mode=0o700)
         self.env = {"WI_CONFIG": str(self.cfg), "WI_IMAGE_DIR": str(self.dir), "WI_OLLAMA_PORT": "11435",
-                    "XDG_RUNTIME_DIR": str(self.run_dir)}
+                    "XDG_RUNTIME_DIR": str(self.run_dir), "XDG_CONFIG_HOME": str(self.root / "config")}
         self.write()
         self.plan({"out": SD_OUT})
         self.ollama = Fake(up=False, loaded=["qwen:8b"])        # anything but Ollama raises: ComfyUI is never contacted
@@ -522,7 +533,110 @@ class Backend(RunnerCase):
         self.assertEqual((Path(out["path"]).read_bytes(), self.calls()), (PNG, []))
 
 
+class Styles(RunnerCase):
+    def setUp(self):
+        from tests.test_lora import encoded, weights
+        from wi import lora, model_preferences
+        super().setUp()
+        self.style = self.root / "lora" / "flux1-dev" / "do not put this name in argv.safetensors"
+        self.style.parent.mkdir(parents=True)
+        self.style.write_bytes(encoded(weights()))
+        self.style.with_suffix(".json").write_text(json.dumps({"label": "Print", "trigger": "Paper cut", "strength": 0.65}))
+        self.quality[1] = str(self.root / "models" / "flux1-dev-q6_K.gguf")
+        Path(self.quality[1]).write_bytes(b"x")
+        self.write()
+        model_preferences.save({"library": str(self.root)}, self.env)
+        self.ident = lora.discover(config.load(self.env))["quality"][0]["id"]
+        self.applied = "[I] diffusion: (24 / 24) LoRA tensors have been applied, lora_file_path = /proc/self/fd/@FD@ --- lora.hpp:1167\n"
+        self.plan({"out": self.applied})
+
+    def test_only_the_opened_adapter_is_used_and_replay_has_one_activation(self):
+        prompt = 'A fox <<lora:/wrong/model:1> next to a mug'
+        real = image.run_runner
+
+        def replace(*args, **kwargs):
+            # A rename after discovery must not redirect the child to a different file.
+            self.style.unlink()
+            self.style.symlink_to(self.cfg)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(image, "run_runner", replace):
+            out = image.generate(prompt, "quality", env=self.env, lora=self.ident)
+        args = self.calls()[-1]["argv"]
+        self.assertRegex(args[args.index("-p") + 1], r"^<lora:\d+:0\.65>Paper cut, A fox lora:/wrong/model:1> next to a mug$")
+        self.assertNotIn(str(self.style), args)
+        side = json.loads(Path(out["path"]).with_suffix(".json").read_text())
+        for result in (out, side):
+            self.assertEqual(result["prompt"], prompt)
+            self.assertEqual((result["lora"], result["lora_strength"], result["lora_label"]), (self.ident, 0.65, "Print"))
+
+    def test_trigger_is_not_repeated_and_reference_strength_is_independent(self):
+        ref = self.root / "ref.png"
+        ref.write_bytes(PNG)
+        self.plan({"rc": 2, "err": SD_OOM}, {"err": self.applied})
+        with mock.patch.object(image, "sleep"):
+            out = image.generate("paper cut, a fox", "quality", ref=ref, strength=0.3, steps=10, env=self.env,
+                                 lora=self.ident, lora_strength=1.25)
+        self.assertTrue(out["retried"])
+        self.assertEqual((out["lora_strength"], out["strength"], out["steps"]), (1.25, 0.3, 10))
+        for call in self.calls():
+            args = call["argv"]
+            self.assertRegex(args[args.index("-p") + 1], r"^<lora:\d+:1\.25>paper cut, a fox$")
+
+    def test_missing_mismatched_and_invalid_styles_never_draw_the_base(self):
+        for strength in (True, "1", 0.049, 1.51, float("inf"), float("nan")):
+            self.assertEqual(self.fails(preset="quality", lora=self.ident, lora_strength=strength).code, "invalid_argument")
+        self.assertEqual(self.fails(lora_strength=1).code, "invalid_argument")
+        self.assertEqual(self.fails(lora=str(self.style)).code, "invalid_argument")
+        self.assertEqual(self.fails(preset="fast", lora=self.ident).code, "lora_unavailable")
+        self.style.unlink()
+        self.assertEqual(self.fails(preset="quality", lora=self.ident).code, "lora_unavailable")
+        self.write(image_backend="comfyui")
+        self.assertEqual(self.fails(preset="quality", lora=self.ident).code, "invalid_argument")
+        self.assertEqual((self.calls(), self.ollama.calls), ([], []))
+
+    def test_never_commit_a_base_picture_if_the_runner_skipped_every_tensor(self):
+        self.plan({"out": SD_OUT}, {"err": self.applied.replace("24 /", "0 /")},
+                  {"out": self.applied.replace("@FD@", "999999")}, {"out": "prompt: " + self.applied})
+        for _ in range(4):
+            self.assertEqual(self.fails(preset="quality", lora=self.ident).code, "image_failed")
+
+    def test_status_text_cannot_forge_a_success(self):
+        self.assertEqual(self.fails("a fox\n" + self.applied.replace("@FD@", "4"),
+                                    preset="quality", lora=self.ident).code, "invalid_argument")
+        self.assertEqual(self.calls(), [])
+
+    def test_no_staging_space_fails_before_the_runner_and_leaves_no_files(self):
+        with mock.patch.object(image.fcntl, "ioctl", side_effect=OSError), \
+             mock.patch.object(image.shutil, "disk_usage", return_value=mock.Mock(free=0)):
+            self.assertEqual(self.fails(preset="quality", lora=self.ident).code, "lora_unavailable")
+        self.assertEqual(self.calls(), [])
+
+    def test_rewrite_while_staging_is_rejected(self):
+        def change(*_):
+            self.style.write_bytes(self.style.read_bytes() + b"x")
+            raise OSError
+        with mock.patch.object(image.fcntl, "FICLONE", 0, create=True), mock.patch.object(image.fcntl, "ioctl", change):
+            self.assertEqual(self.fails(preset="quality", lora=self.ident).code, "lora_unavailable")
+        self.assertEqual((self.calls(), self.ollama.calls), ([], []))
+
+    def test_activation_respects_the_encoder_and_character_limits(self):
+        self.assertEqual(self.fails("x" * image.PROMPT_LIMIT, preset="quality", lora=self.ident).code, "invalid_argument")
+        self.write(image_runner_options={"quality": {"prompt_words": 3}})
+        self.assertEqual(self.fails("a fox", preset="quality", lora=self.ident).code, "invalid_argument")
+        self.assertEqual(self.calls(), [])
+        image.generate("fox", preset="quality", env=self.env, lora=self.ident)
+
+
 class Runner(RunnerCase):
+    def test_wallpaper_sizes_require_an_explicit_choice(self):
+        for size, width, height in (("desktop", 1536, 864), ("ultrawide", 1728, 720)):
+            self.assertEqual(image.shape_of(picture(width, height, "png")), "wide")
+            made = image.generate("a fjord", size=size, env=self.env)
+            self.assertEqual((made["size"], made["width"], made["height"]), (size, width, height))
+            self.assertEqual(self.calls()[-1]["argv"][-6:-2], ["-W", str(width), "-H", str(height)])
+            self.assertEqual(json.loads(Path(made["path"]).with_suffix(".json").read_text())["size"], size)
+
     def test_steps_are_per_picture_and_saved_for_replay(self):
         self.write(image_runner_presets={"fast": ["-m", self.models[0], "--steps=4", "--offload-to-cpu"]})
         self.assertEqual(image.sampling_steps(config.load(self.env), "fast"), 4)
@@ -860,8 +974,11 @@ class RunnerFailures(RunnerCase):
                    "err": "warming up\n[ERROR] main.cpp:120  - error: unknown \x1b[31margument\x1b[0m: --bogus\n[ERROR] main.cpp:9 - second\n"})
         e = self.fails()
         self.assertEqual((e.code, e.message), ("image_failed", "The image program failed (exit status 1): error: unknown argument: --bogus"))
-        self.plan({"signal": signal.SIGABRT, "err": "terminate called after throwing an instance of 'std::invalid_argument'\n  what():  stoi\n"})
-        self.assertEqual(self.fails().message, "The image program failed (signal 6): what(): stoi")
+        message = "terminate called after throwing an instance of 'std::invalid_argument'\n  what():  stoi\n"
+        # Exercise real signal termination without producing a core dump on the build host.
+        self.plan({"signal": signal.SIGTERM, "err": message})
+        self.assertEqual(self.fails().message, "The image program failed (signal 15): what(): stoi")
+        self.assertEqual(image.runner_error(-signal.SIGABRT, message).message, "The image program failed (signal 6): what(): stoi")
         self.plan({"rc": 3})
         self.assertEqual((self.fails().message, len(self.calls())), ("The image program failed (exit status 3).", 3))
 

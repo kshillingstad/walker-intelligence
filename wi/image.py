@@ -2,6 +2,7 @@
 
 Prompts go to a local program as one argument, or to a loopback server unless a remote one is allowed."""
 import copy
+from contextlib import contextmanager, ExitStack
 import ctypes
 from datetime import datetime
 import errno
@@ -13,6 +14,7 @@ import random
 import re
 import resource
 import select
+import shutil
 import signal
 import stat
 import struct
@@ -29,7 +31,7 @@ from wi.result import UNAVAILABLE, USAGE, WiError
 
 PRESETS = {"fast": "FLUX schnell, 4 steps, a few seconds once loaded",
            "quality": "FLUX dev, 20 steps, slower and more detailed"}
-SIZES = {"square": (1024, 1024), "wide": (1344, 768), "tall": (768, 1344)}
+SIZES = config.IMAGE_SIZES
 MODELS = {"fast": "flux1-schnell-fp8.safetensors", "unet": "flux1-dev.safetensors", "clip": "clip_l.safetensors",
           "t5": "t5xxl_fp16.safetensors", "vae": "ae.safetensors"}
 # Where each filled value lives in a template: (node id, input name). Templates are data, never text-substituted.
@@ -47,6 +49,9 @@ RUNNER_MISSING = re.compile(r"init model loader from file failed: '([^']*)'")
 # sd-cli reads "<lora:PATH:W>" in a prompt as a file to load, so the bracket is dropped: the words stay, the tag is gone.
 # Every "<" in the run before the word goes, so that "<<lora:" cannot leave a tag behind.
 LORA = re.compile(r"<(?=[\s<]*lora\s*:)", re.I)
+LORA_ID = re.compile(r"[0-9a-f]{16}")
+LORA_APPLIED = re.compile(rb"(?:^|[\r\n])\[I\] diffusion: \([1-9]\d* / [1-9]\d*\) LoRA tensors have been applied, "
+                          rb"lora_file_path = /proc/self/fd/(\d+) --- lora\.hpp:\d+[\r\n]")
 # What the program was measured to read whole (T5 encodes a long description in chunks); a longer one is refused, not cut.
 PROMPT_LIMIT, REF_BYTES, STRENGTH, DEFAULT_STRENGTH = 6000, 32 * 1024 * 1024, (0.05, 1.0), 0.75
 STEPS = (1, 60)
@@ -250,7 +255,8 @@ def shape_of(data):
     size = dimensions(data)
     if not size or min(size) < 1:
         return "square"
-    return min(SIZES, key=lambda name: abs(SIZES[name][0] / SIZES[name][1] - size[0] / size[1]))
+    # Larger wallpaper canvases are opt-in, even with a monitor screenshot as the reference.
+    return min(("square", "wide", "tall"), key=lambda name: abs(SIZES[name][0] / SIZES[name][1] - size[0] / size[1]))
 
 
 def read_reference(path):
@@ -418,10 +424,16 @@ def render_once(url, graph, cfg, progress):
     return request("GET", f"{url}/view?{query}", timeout=60)
 
 
-def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None, ref=None, strength=None, cancel=None, *, steps=None):
+def valid_lora_strength(value):
+    return type(value) in (int, float) and 0.05 <= value <= 1.5
+
+
+def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None, ref=None, strength=None, cancel=None, *,
+             steps=None, lora=None, lora_strength=None):
     """One picture. `ref` is a picture to start from (the program only) and `strength` how far to move away from it,
     0 to 1 (default: the preset's). Without a size the picture takes the reference's shape, else it is square.
     `steps` overrides the sampling count for this picture only on runner presets with an explicit step count.
+    `lora` selects a local style by its discovery ID. Only a snapshot of that validated file goes to the runner.
     `cancel` is an Event: once set, this request (the program only) gives up its place in the queue or ends its own run."""
     progress = progress or (lambda text: None)
     if not isinstance(prompt, str) or not prompt.strip():
@@ -437,6 +449,10 @@ def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None,
         raise WiError("invalid_argument", f"“{clean(str(preset), True)[:40]}” is not an image preset.", "Presets: " + ", ".join(names), USAGE)
     if size is not None and size not in SIZES:
         raise WiError("invalid_argument", f"Choose a size from {', '.join(SIZES)}.", "", USAGE)
+    if lora is not None and (cfg["image_backend"] != "runner" or not isinstance(lora, str) or not LORA_ID.fullmatch(lora)):
+        raise WiError("invalid_argument", "Choose a local runner style from the image settings.", "", USAGE)
+    if lora_strength is not None and (lora is None or not valid_lora_strength(lora_strength)):
+        raise WiError("invalid_argument", "Choose a style and a strength from 0.05 to 1.5.", "", USAGE)
     if steps is not None:
         _with_steps(cfg, preset, ref is not None, steps)  # Reject unsupported requests before opening a file or server.
     if strength is not None and (ref is None or isinstance(strength, bool) or not isinstance(strength, (int, float))
@@ -454,7 +470,8 @@ def generate(prompt, preset=None, size=None, seed=None, env=None, progress=None,
         seed = random.getrandbits(32)
     config.refuse_if_paused(cfg)
     if cfg["image_backend"] == "runner":
-        return generate_runner(cfg, prompt, preset, size, seed, progress, env, source, strength, cancel, steps=steps)
+        return generate_runner(cfg, prompt, preset, size, seed, progress, env, source, strength, cancel,
+                               steps=steps, lora=lora, lora_strength=lora_strength)
     url, names = base_url(cfg), models(cfg)
     started = clock()
     ensure_server(env, progress=progress)
@@ -561,16 +578,21 @@ def watcher(progress):
     return feed
 
 
-def run_runner(argv, cwd, timeout, progress, note=None, cancel=None):
-    """Run the program in its own process group: (exit status, end of its stderr). A status of None means it ran out of time.
+def run_runner(argv, cwd, timeout, progress, note=None, cancel=None, *, lora_fd=None):
+    """Run the program in its own process group: (exit status, end of its diagnostics). None means it ran out of time.
     note, if given, is called with the group's id once it runs; cancel, once set, ends it as a kill from outside would."""
     feed, gone = watcher(progress), lambda: bool(cancel and cancel.is_set())
     if gone():
         raise stopped()
+    # The pinned sd-cli can skip every incompatible tensor and still save a PNG.
+    # For a styled request check its actual application count on either output.
+    styled = lora_fd is not None
+    expected = str(lora_fd).encode("ascii")
+    applied, tail = False, b""
     with tempfile.TemporaryFile() as errors:
         try:
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, cwd=cwd, umask=0o077,
-                                    start_new_session=True, preexec_fn=die_with_parent)
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if styled else errors,
+                                    cwd=cwd, umask=0o077, pass_fds=(lora_fd,) if styled else (), start_new_session=True, preexec_fn=die_with_parent)
         except (OSError, ValueError):
             raise WiError("image_unavailable", "The image program could not start.", "Check image_runner.", UNAVAILABLE) from None
         deadline, fd, late = clock() + timeout, proc.stdout.fileno(), False
@@ -581,6 +603,10 @@ def run_runner(argv, cwd, timeout, progress, note=None, cancel=None):
                     chunk = os.read(fd, 65536)
                     if not chunk:
                         break
+                    if styled:
+                        tail += chunk
+                        applied = applied or any(match[1] == expected for match in LORA_APPLIED.finditer(tail))
+                        tail = tail[-8192:]
                     feed(chunk.decode("utf-8", "replace"))
                 late = clock() >= deadline
             while not late and not gone() and proc.poll() is None:         # it closed its output: still bounded by the same deadline
@@ -594,8 +620,17 @@ def run_runner(argv, cwd, timeout, progress, note=None, cancel=None):
                     pass
             proc.stdout.close()
             proc.wait()
-        errors.seek(max(0, os.fstat(errors.fileno()).st_size - 8192))
-        return None if late else -signal.SIGKILL if gone() else proc.returncode, errors.read().decode("utf-8", "replace")
+        code = None if late else -signal.SIGKILL if gone() else proc.returncode
+        if not styled:
+            errors.seek(max(0, os.fstat(errors.fileno()).st_size - 8192))
+            tail = errors.read()
+        elif code == 0 and not applied:
+            raise WiError("image_failed", "The image program did not confirm applying the selected style.",
+                          "Check the style's base model or choose another style.")
+        elif styled:
+            # Do not surface a model's prompt echo as an error.
+            tail = b"\n".join(line for line in tail.splitlines() if line.startswith((b"[E]", b"[ERROR]")))
+        return code, tail.decode("utf-8", "replace")
 
 
 def runner_error(code, errors):
@@ -653,7 +688,42 @@ def take_turn(folder, wait, progress, cancel=None):
         sleep(0.2)
 
 
-def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=None, strength=None, cancel=None, *, steps=None):
+@contextmanager
+def _staged_style(cfg, preset, ident, folder, cancel):
+    """sd-cli resolves /proc/self/fd links and reopens the real path. Give it an anonymous
+    snapshot so a library rename cannot change what it loads, even during an OOM retry."""
+    if ident is None:
+        yield None, None
+        return
+    from wi.lora import open_adapter, unchanged
+    with ExitStack() as stack:
+        with open_adapter(cfg, preset, ident) as (style, source):
+            try:
+                staged = stack.enter_context(tempfile.TemporaryFile(dir=folder))
+                size = os.fstat(source).st_size
+                try:
+                    fcntl.ioctl(staged.fileno(), fcntl.FICLONE, source)
+                except (AttributeError, OSError):  # Cross-device, or no reflink support.
+                    if shutil.disk_usage(folder).free < size:
+                        raise OSError(errno.ENOSPC, "Not enough space")
+                    while staged.tell() < size:
+                        if cancel and cancel.is_set():
+                            raise stopped()
+                        chunk = os.pread(source, min(1024 * 1024, size - staged.tell()), staged.tell())
+                        if not chunk:
+                            raise OSError(errno.EIO, "Incomplete style")
+                        staged.write(chunk)
+                    staged.flush()
+                if not unchanged(style, source) or os.fstat(staged.fileno()).st_size != size:
+                    raise WiError("lora_unavailable", "The style changed while loading. Select it again.", "", UNAVAILABLE)
+            except OSError:
+                raise WiError("lora_unavailable", "Could not prepare the selected style.",
+                              "Check the style file and free space in the image folder.", UNAVAILABLE) from None
+        yield style, staged.fileno()
+
+
+def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=None, strength=None, cancel=None, *,
+                    steps=None, lora=None, lora_strength=None):
     """One picture from the configured program. It writes a hidden temporary PNG in the image folder, renamed when whole."""
     seed, program, fixed = int(seed), cfg["image_runner"], cfg["image_runner_presets"].get(preset)
     if not 0 <= seed < 2 ** 32:
@@ -674,12 +744,15 @@ def generate_runner(cfg, prompt, preset, size, seed, progress, env=None, source=
     except OSError as e:
         raise WiError("image_failed", f"Could not save the image: {clean(e.strerror or e, True)}.", "Check image_dir.") from None
     try:
-        return runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, running(env), source, strength, cancel, steps=steps)
+        with _staged_style(cfg, preset, lora, folder, cancel) as (style, fd):
+            return runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, running(env), source, strength,
+                                  cancel, steps=steps, style=style, lora_fd=fd, lora_strength=lora_strength)
     finally:
         os.close(turn)
 
 
-def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, mark, source=None, strength=None, cancel=None, *, steps=None):
+def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, started, mark, source=None, strength=None, cancel=None, *,
+                   steps=None, style=None, lora_fd=None, lora_strength=None):
     """The run itself, with the folder's lock held: so the name is free and stays this request's.
     A reference is handed over as a private copy of the bytes that were checked, under a name made here."""
     program, fixed, opts = cfg["image_runner"], cfg["image_runner_presets"][preset], options(cfg, preset)
@@ -694,7 +767,24 @@ def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, sta
     if source:
         strength = opts["strength"] if strength is None else float(strength)
         extra = {"reference": source[2], **({} if opts["reference"] == "edit" else {"strength": strength})}
-    limit, words = opts["prompt_words"], len(prompt.split())
+    # Strip all inline adapter syntax before composing our sole trusted tag.
+    # An inherited /proc descriptor pins the file, and no library path appears in the prompt.
+    text, tag, adapter = LORA.sub("", prompt), "", []
+    limit = opts["prompt_words"]
+    if style:
+        weight = style["strength"] if lora_strength is None else float(lora_strength)
+        trigger = style["trigger"]
+        if trigger and not re.search(r"(?<!\w)" + re.escape(trigger) + r"(?!\w)", text, re.I):
+            text = f"{trigger}, {text}"
+        if "LoRA tensors have been applied" in text:
+            raise WiError("invalid_argument", "Remove the runner status message from the description.", "", USAGE)
+        if len(text) > PROMPT_LIMIT or (limit and len(text.split()) > limit):
+            raise WiError("invalid_argument", "The description and style trigger exceed this model’s prompt limit.",
+                          "Shorten the description or turn off prompt enhancement.", USAGE)
+        adapter = ["--lora-model-dir", "/proc/self/fd", "--log-level", "info"]
+        tag = f"<lora:{lora_fd}:{weight:g}>"
+        extra.update(lora=style["id"], lora_strength=weight, lora_label=style["label"])
+    words = len(text.split())
     if limit and words > limit:
         extra["unused_words"] = words - limit
     def note(pid):
@@ -712,7 +802,7 @@ def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, sta
         args = fixed + opts["reference_args"] if source else fixed
     if source:
         args.extend(["-r", str(copy_)] if opts["reference"] == "edit" else ["-i", str(copy_), "--strength", f"{strength:g}"])
-    argv = [program, *args, "-p", LORA.sub("", prompt), "-s", str(seed), "-W", str(width), "-H", str(height), "-o", str(tmp)]
+    argv = [program, *args, *adapter, "-p", tag + text, "-s", str(seed), "-W", str(width), "-H", str(height), "-o", str(tmp)]
     if not cfg["image_keep_llm"]:
         unload_ollama(cfg)
     retried = False
@@ -723,14 +813,14 @@ def runner_picture(cfg, prompt, preset, size, seed, progress, folder, files, sta
                     f.write(source[0])
             except OSError as e:
                 raise WiError("image_failed", f"Could not save the image: {clean(e.strerror or e, True)}.", "Check image_dir.") from None
-        code, errors = run_runner(argv, str(folder), cfg["image_timeout"], progress, note, cancel)
+        code, errors = run_runner(argv, str(folder), cfg["image_timeout"], progress, note, cancel, lora_fd=lora_fd)
         if code and RUNNER_OOM.search(errors):
             retried = True
             progress("Out of memory, freeing the GPU and retrying")
             unload_ollama(cfg)
             sleep(1)
             tmp.unlink(missing_ok=True)
-            code, errors = run_runner(argv, str(folder), cfg["image_timeout"], progress, note, cancel)
+            code, errors = run_runner(argv, str(folder), cfg["image_timeout"], progress, note, cancel, lora_fd=lora_fd)
             if code and RUNNER_OOM.search(errors):
                 raise WiError("image_failed", "The GPU ran out of memory, even after freeing it and retrying.",
                               "Close other GPU programs, or use a smaller shape.")

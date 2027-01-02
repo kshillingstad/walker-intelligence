@@ -106,7 +106,7 @@ def run(argv, prog="chat"):
     p.add_argument("--model", metavar="NAME", help="one of the configured models (see `wi engine models`); default: the first")
     p.add_argument("--image", action="store_true", help="make a picture from the words, whole and unchanged, without asking the model")
     p.add_argument("--preset", metavar="NAME", help="with --image: a configured image preset (see `wi image status`)")
-    p.add_argument("--size", choices=("square", "wide", "tall"), help="with --image; default: the reference's shape, else square")
+    p.add_argument("--size", choices=list(config.IMAGE_SIZES), help="with --image; default: the reference's shape, else square")
     p.add_argument("--ref", metavar="PATH", help="with --image: a picture (PNG, JPEG, WebP) to start from")
     p.add_argument("--strength", type=float, metavar="0-1", help="with --ref: how far to move from it")
     p.add_argument("--no-check", action="store_true", help="with --image: do not ask the model whether the picture matches")

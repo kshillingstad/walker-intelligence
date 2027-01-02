@@ -10,12 +10,66 @@ WI skips symbolic links. Keep private weights off shared or unencrypted drives.
 | `llm/` | Put single-file chat GGUFs here. Reopen the chat picker, choose **Import…**, then **Import and add**. Ollama stores a local copy. |
 | `image/` | Complete bundles appear in the **Image** picker. Put files here or use one subfolder per model. |
 | `image/shared/` | Encoders and VAEs that several bundles use. Files beside the model take priority. |
+| `lora/<family>/` | [LoRA adapters](#lora-adapters) appear under compatible local image presets. |
 | `3d/` | Storage only. For editable parts, ask a chat model for [OpenSCAD source](ASSISTANT.md#what-it-shows). |
 
 Run `wi models list` to see configured chat tags, import candidates, image
 preset IDs and missing components. Discovery checks names and headers.
 The runtime determines compatibility. Removing the folder in WI leaves
 your files and imported models in place.
+
+## Paste a Hugging Face URL
+
+Choose **Models and servers… → Add from Hugging Face…**. Pick a destination
+and paste a public repository or file link. **Inspect** looks up public
+metadata at huggingface.co without credentials. It sends the repository
+and revision. No chat or prompt is included. Select a single GGUF or
+safetensors file, check the pinned revision and size, and choose how to
+use it. Private, gated and split files need a different workflow.
+
+**Download** uses the configured cache. Allow an upstream download
+explicitly for a missing file. For a chat GGUF, confirm the separate
+Ollama import. For an adapter, choose the family it was trained for.
+Image models still need the [matching components](#image-bundles).
+
+### Installing on a registered server
+
+Chat registration alone never enables installs. Configure both ends
+with Home Manager. The following example enables a dedicated SSH alias
+only for an existing server named `studio` on the given forwarded port.
+
+```nix
+programs.workstation-intelligence.terminal.modelInstallers.studio = {
+  sshHost = "studio-model-installer";
+  port = 11436;
+};
+```
+
+On the server, enable the WI command with a local cache, an existing
+destination directory and an explicit repository policy.
+
+```nix
+programs.workstation-intelligence.terminal = {
+  enable = true;
+  modelCache.hfRoot = "/srv/huggingface/hub";
+  modelReceiver = {
+    library = "/srv/models";
+    repositories = [ "owner/repository" ];
+    sha256 = []; # Deny all until populated with approved file digests.
+  };
+};
+```
+
+Use a verified SSH host key and a dedicated identity. Restrict that key
+on the server to a forced command such as
+`restrict,command="/absolute/path/to/wi models receive-hf"`. A client-side
+command cannot limit what an unrestricted SSH key can do. The receiver
+uses only its local configuration and a small JSON request on stdin.
+No new listening socket is needed. A missing `sha256` list allows any
+verified file in the approved repositories. The default file limit is
+32 GiB. Cache misses and imports require both server opt-in
+(`allowUpstream` or `importGguf`) and a user action. An imported tag still
+needs approval in any inference allowlist and selection in the chat picker.
 
 ## Image bundles
 
@@ -38,6 +92,60 @@ each required component.
 
 Use a [configured preset](IMAGES.md#presets) for other architectures.
 Renaming a file cannot change its architecture. WI ignores scripts in the folder.
+
+## LoRA adapters
+
+Put a trusted `.safetensors` adapter directly under `lora/<family>/` in
+your model folder. Match the exact base model it was trained for. WI
+recognizes the family from the local runner's main weights filename.
+
+| Base model | Folder under `lora/` |
+|---|---|
+| FLUX.1 Dev, Schnell or Kontext | `flux1-dev`, `flux1-schnell` or `flux1-kontext-dev` |
+| FLUX.2 Klein 4B or 9B | `flux2-klein-4b` or `flux2-klein-9b` |
+| FLUX 3 Image Klein or Klein Base | `flux3-image-klein` or `flux3-image-klein-base` |
+| Qwen Image or Qwen Image 2.1 | `qwen-image` or `qwen-image-2-1` |
+| Z-Image Turbo, Ideogram 4.6 Dev or Ming-Image Design | `z-image-turbo`, `ideogram-4-6` or `ming-image-0-1-design` |
+
+Run `wi models list` to see discovered styles under each preset, then
+[choose one in Image mode](IMAGES.md#using-a-lora). Use
+`wi models list --json` to inspect activation words and strengths.
+
+For `lora/flux1-dev/waterscape.safetensors`, an optional `waterscape.json` beside it
+sets the menu label, activation words and initial strength. Omit any
+fields you don't need. WI skips invalid settings, malformed adapter
+headers and conflicting base model declarations.
+
+```json
+{
+  "label": "Waterscape",
+  "trigger": "watercolor illustration in the style of WTRSCPE003",
+  "strength": 1
+}
+```
+
+### Pull a pinned style
+
+With a [Hub cache](#optional-model-cache) configured, this command installs
+the adapter and JSON file above. Check the terms for both
+[FLUX.1 Dev](https://huggingface.co/black-forest-labs/FLUX.1-dev) and
+[Waterscape](https://huggingface.co/bingbangboom/flux-waterscape) first.
+This example uses installed weights or the cache. If the file is
+missing, add `--allow-upstream` to let the cache host download it.
+
+```sh
+wi models pull hf --kind lora --family flux1-dev \
+  --repo bingbangboom/flux-waterscape --file WTRSCPE003.safetensors \
+  --as waterscape.safetensors --revision b22fed490f51489da03968129f32bce85538efd2 \
+  --bytes 171969424 --sha256 18bf4b57aecdd1555d9eb90ec245a6a511d22f3bf6dfe329583e3a3dd2646f5d \
+  --label Waterscape --trigger 'watercolor illustration in the style of WTRSCPE003' \
+  --strength 1
+wi models list
+```
+
+`--as` sets the local filename. The label, trigger and strength stay
+in the local JSON file. A pull preserves existing files and reports
+conflicting settings.
 
 ## Optional model cache
 
@@ -102,7 +210,8 @@ sizes and SHA-256 hashes. **Seed** copies matching files from the model
 folder into the Hub cache. The Ollama registry is read-only.
 
 For one GGUF or safetensors file, use the publisher's full commit, byte
-count and SHA-256 digest. Choose `llm`, `image`, `shared` or `3d` for the destination.
+count and SHA-256 digest. Choose `llm`, `image`, `shared`, `3d` or
+[`lora` with `--family`](#pull-a-pinned-style) for the destination.
 
 ```sh
 wi models pull hf --kind llm --repo "$OWNER/$REPO" --file "$FILE" \

@@ -53,7 +53,7 @@ TOOLS = {t.name: t for t in (
           "follow": BOOL}, ("action",), read_only=False),
     Tool("image", "Make a picture from the user's description, passed whole and unchanged. For edits, copy reference "
          "exactly from [attached picture: PATH] or a previous image result. Never guess or search for a path.",
-         {"prompt": STR, "preset": STR, "size": {"type": "string", "enum": ["square", "wide", "tall"]}, "reference": STR,
+         {"prompt": STR, "preset": STR, "size": {"type": "string", "enum": list(config.IMAGE_SIZES)}, "reference": STR,
           "strength": {"type": "number", "minimum": 0.05, "maximum": 1}},
          ("prompt",), read_only=False),
     Tool("work", "Hand a task to a sandboxed coding agent that reads the files or directory given (full paths the user named), "

@@ -190,9 +190,19 @@ def _history(group, fd, default):
 
 def _runner_prompt(meta, info):
     """A missing PNG alone is never a reason to delete an arbitrary JSON file."""
+    from wi import image
     required = {"backend", "models", "preset", "prompt", "size", "seconds", "seed"}
+    style = {"lora", "lora_label", "lora_strength"}
+    if style & meta.keys():
+        if not (style <= meta.keys() and isinstance(meta["lora"], str) and image.LORA_ID.fullmatch(meta["lora"])
+                and image.valid_lora_strength(meta["lora_strength"]) and isinstance(meta["lora_label"], str)
+                and 1 <= len(meta["lora_label"]) <= 64 and meta["lora_label"].isprintable()):
+            return False
+        required |= style
+    if "steps" in meta and not (type(meta["steps"]) is int and image.STEPS[0] <= meta["steps"] <= image.STEPS[1]):
+        return False
     return (stat.S_IMODE(info.st_mode) == 0o600 and meta.get("backend") == "runner"
-            and required <= meta.keys() <= required | {"reference", "strength", "unused_words"}
+            and required <= meta.keys() <= required | {"reference", "strength", "unused_words", "steps"}
             and type(meta["seed"]) is int and meta["seconds"] >= 0
             and config.PRESET.fullmatch(meta["preset"]) and meta["prompt"].strip() and len(meta["prompt"]) <= 6000
             and isinstance(meta["models"], list) and all(isinstance(n, str) and n and "/" not in n for n in meta["models"])
@@ -209,7 +219,7 @@ def _images(group, fd):
         try:
             meta = _record(fd, name, 256 << 10)
             if not (isinstance(meta, dict) and isinstance(meta.get("prompt"), str)
-                    and isinstance(meta.get("preset"), str) and meta.get("size") in ("square", "wide", "tall")
+                    and isinstance(meta.get("preset"), str) and isinstance(meta.get("size"), str) and meta["size"] in config.IMAGE_SIZES
                     and str(meta.get("seed")) == match[1] and isinstance(meta.get("models"), (dict, list))
                     and asks.number(meta.get("seconds"))):
                 raise OSError

@@ -5,26 +5,108 @@ With the local runner configured, WI starts
 `sd-cli` once per picture. It exits after saving the picture and releases
 its graphics memory. Without a runner, WI uses [ComfyUI](#comfyui).
 
+## Generate, edit or make a variation
+
+Suppose you want a picture of a mug. The choice depends on what you already
+have and what you want to keep.
+
+| Goal | What to use | Example prompt |
+|---|---|---|
+| Make a new picture | **Generate** with no reference. Describe the finished picture. | “A blue ceramic mug on a pale oak table, side view, morning light.” |
+| Change one detail in a picture | **Edit image** with a reference. Name the change and what should stay. | “Change the glaze to blue. Keep the logo, handle and background.” |
+| Explore a different look | **Vary image** with a reference. Describe the whole new scene. A lower **Change** value stays closer to the original. | “A watercolor of a blue mug on a pale oak table, loose brushwork.” |
+
+One model can support several workflows. [FLUX 3 Image Klein](#flux-3-image-klein)
+can both create and edit. For its edits, describe the complete finished scene
+with the change included.
+
+In a typical ComfyUI graph, trace the sampler's **latent_image** input.
+**Empty Latent Image** gives generation a blank starting point. A variation
+uses **VAE Encode** to start from your picture, and **denoise** controls how
+far it can change. An instruction edit uses the picture as context for the
+requested change.
+
+A **LoRA** (low-rank adaptation) is a small set of learned adjustments for a
+compatible base model. For example, a woodcut LoRA could give the mug carved
+lines and ink textures. In a ComfyUI workflow, a LoRA loader applies those
+adjustments to the model before sampling. In WI, [choose a style](#using-a-lora)
+to apply an adapter. **Enhance prompt** works on the text instead.
+
+### Using a LoRA
+
+1. [Add a compatible adapter](MODELS.md#lora-adapters) to your model folder.
+   In **Image** mode, choose its installed base model, such as **FLUX.1 Dev**.
+2. Open the **This chat** gear and find **Style (LoRA)**. It appears when
+   WI finds a matching adapter for the local runner. Choose one style or
+   **None**. **Strength** ranges from 0.05 to 1.5 and starts at the
+   adapter's configured value or 0.8.
+3. Describe the scene normally. The prompt helper knows you chose a style
+   but receives neither its filename nor its activation words. The local
+   runner puts any activation words before your prompt. Typing LoRA tags
+   cannot load an adapter.
+
+To compare strengths, select a finished picture in the strip, turn on
+**Keep seed** and adjust only **Strength**. **Change** controls how far
+a variation can move from a reference picture.
+
+Changing the image model clears the style. If the selected file disappears,
+changes or gets a new activation phrase, choose the style again or select
+**None**. WI needs room in the picture folder for a temporary copy of
+the adapter while rendering.
+
 ## Ways to ask for a picture
 
 | How | Who writes the prompt |
 |---|---|
-| **[Image](ASSISTANT.md#image-mode)** in the assistant window | You. The prompt goes straight to the image program. |
-| `image: a red cube` (or `img:`) in the launcher | You. Opens a new conversation in image mode. |
+| **[Image](ASSISTANT.md#image-mode)** in the assistant window | You, with **Enhance prompt** on by default. For your exact wording, turn it off and select **None** for style. |
+| `image: a red cube` (or `img:`) in the launcher | Opens a new image conversation with your [saved defaults](#image-defaults). |
 | `wi image "a red cube"` | You. Prints the saved path without starting a chat. |
 | **Image** in the [Ask panel](LEGACY.md#wi-ask-the-small-panel) | You. Shows the result without starting a chat. |
 | `wi chat --image "a red cube"` | You. Keeps the picture in a conversation and [checks it](#the-picture-check) by default. |
 | Asking the assistant in ordinary words ("draw a red cube") | The chat model calls its `image` tool with your description. |
 
 WI accepts descriptions up to 6,000 characters and rejects longer ones.
-The local runner strips the opening bracket from LoRA tags to prevent
-the prompt from loading files.
 
+### Prompt enhancement
+
+**Enhance prompt** keeps your words and asks an on-device Ollama model for short
+additions. For the blue mug, it might suggest “Soft side lighting. Matte
+ceramic texture.” For instruction edits it can only add a reminder about
+what to preserve. It receives text alone, without your reference picture
+or chat history. Describe any details it needs to preserve.
+
+**This chat → Prompt model** lets you choose the helper. **Auto** uses your
+on-device chat model or, for a private-server chat, the default model on
+this device.
+
+Choose **Preview** beside the input to edit the suggestion before rendering.
+**Undo** brings back your original text. If you go straight to **Generate**,
+WI enhances automatically. Expand **Enhanced prompt** under the result to
+see the text it used.
+If the helper is unavailable, the description exceeds 3,200 characters
+or the suggestion fails a check, WI tells you it used the original.
+**Stop** cancels the request.
+
+The CLI, Ask panel and chat image tool skip automatic enhancement.
 **Review picture prompts** lets you inspect, edit or deny the chat model's
 request before generation in Smart or Auto. **Allow everything in this
 conversation** skips review. Changing the chat model leaves the selected
 image generator alone. WI has no separate safe and unrestricted image
 pipelines or built-in content classifier.
+
+### Image defaults
+
+In **Image** mode, choose the model by the input. Open the **This chat**
+gear to change shape, [style](#using-a-lora), enhancement, the prompt model or the
+[picture check](#the-picture-check). Each chat keeps its own choices while
+the window is open.
+
+Choose **Use as image defaults** to save those settings for new chats.
+For picture checks, only the on-device preference carries over. Checking
+a picture on a private server always requires a separate opt-in. Steps,
+reference strength and seed stay out of the saved defaults.
+
+### Command line
 
 ```console
 $ wi image "a lighthouse at dusk, oil painting"
@@ -37,9 +119,9 @@ $ wi image --ref ~/Pictures/sketch.png --strength 0.8 "a lighthouse at dusk, oil
 $ wi image status
 ```
 
-`--quality` is short for `--preset quality`; `--wide` (1344×768) and `--tall`
-(768×1344) change the shape from the square 1024×1024; `--open` shows the
-result with `xdg-open`; `--json` prints the result as data.
+`--quality` is short for `--preset quality`. Use `--wide` (1344×768) or
+`--tall` (768×1344) to change the shape from the square 1024×1024.
+`--open` shows the result with `xdg-open`. `--json` prints the result as data.
 
 ## Presets
 
@@ -47,10 +129,13 @@ A **preset** gives `sd-cli` the model paths, sampler settings and memory flags.
 For automatic discovery, choose **Models and servers… → Model folder…**
 and add a [supported bundle](MODELS.md#image-bundles) under `image/`.
 
-In the assistant, turn on **Image** to choose a preset. The app remembers
-your choice and shape. **Auto shape** follows a reference or makes a square.
-**Tune** lets you adjust steps and reuse a previous picture's seed.
-The [check model](#the-picture-check) has a separate picker.
+In the assistant, turn on **Image** to choose a preset. **This chat** lets
+you adjust steps, reuse a previous picture's seed and choose a shape.
+For wallpapers, choose **Desktop** (1536×864) or **Ultrawide** (1728×720).
+These are base render sizes without an extra upscaling pass. Both `wi image`
+and `wi chat --image` accept `--size desktop` and `--size ultrawide`.
+**Auto shape** keeps to square, wide or tall for references and uses square
+without a reference.
 WI recognizes common FLUX.1, FLUX.2 Klein, FLUX 3 Image Klein and Z-Image Turbo filenames.
 Other models use their preset names. Set `presetOptions.<name>.label` to
 customize the entry in image mode, the picture approval card and the Ask panel.
@@ -62,7 +147,7 @@ programs.workstation-intelligence.terminal.image = {
   presets = {
     fast = ["-m" "/srv/models/schnell-q6_K.gguf" "--cfg-scale" "1" "--sampling-method" "euler" "--steps" "4"
             "--offload-to-cpu" "--diffusion-fa" "--disable-image-metadata"];
-    quality = ["--diffusion-model" "/srv/models/dev-q6_K.gguf" "--clip_l" "/srv/models/clip_l.safetensors"
+    quality = ["--diffusion-model" "/srv/models/flux1-dev-q6_K.gguf" "--clip_l" "/srv/models/clip_l.safetensors"
                "--t5xxl" "/srv/models/t5xxl-q8_0.gguf" "--vae" "/srv/models/ae.safetensors"
                "--cfg-scale" "1" "--guidance" "3.5" "--sampling-method" "euler" "--steps" "20"
                "--offload-to-cpu" "--diffusion-fa" "--disable-image-metadata"];
@@ -77,7 +162,7 @@ programs.workstation-intelligence.terminal.image = {
   arguments followed by `-p PROMPT -s SEED -W WIDTH -H HEIGHT -o FILE`. The
   prompt is one argument, so one that starts with `-` or holds quotes,
   newlines or `$(…)` is only a prompt.
-- **Tune → Steps** is available for runner presets with an explicit
+- **This chat → Steps** is available for runner presets with an explicit
   `--steps` value from 1 to 60. A reference can have a different default
   in `referenceArgs`. **Reset** restores the applicable default. **Try again**
   keeps an override. Guidance always comes from the preset.
@@ -94,7 +179,8 @@ programs.workstation-intelligence.terminal.image = {
 3. Apply the configuration, check `wi image status`, then
    `wi image --preset NAME "…"`.
 
-Model files are yours to obtain; none is shipped or downloaded.
+WI ships without weights. Supply your own files or use the
+[model cache](MODELS.md#optional-model-cache).
 
 ### FLUX 3 Image Klein
 
@@ -120,7 +206,7 @@ programs.workstation-intelligence.terminal.image = {
 };
 ```
 
-WI accepts one reference and sends your wording directly in image mode.
+WI accepts one reference.
 For this model, [describe the completed scene](https://huggingface.co/black-forest-labs/flux-3-image-klein)
 including the edit, framing, background and light. Use a full caption even
 when changing one detail.
@@ -157,7 +243,7 @@ unsent. Check free space and write access to the engine's cache, then retry.
 For an older chat with a missing path, use **Use as reference** or attach
 the picture again.
 
-- **Generate** with the **Change** slider makes a variation. Describe the
+- **Vary image** uses the **This chat → Change** slider. Describe the
   entire picture. Strength (0.05 to 1) controls how far it may move from the
   reference. The default is the preset's strength or 0.75.
 - **Edit image** uses a preset with `reference = "edit"`. For an instruction
@@ -187,16 +273,18 @@ programs.workstation-intelligence.terminal.image.presetOptions = {
 
 ## The picture check
 
-Turn on **Check result** before generating to ask the selected chat model
-to compare the finished picture with your prompt. Changing the model beside
-this checkbox also changes the chat model. The check returns `match`,
+Turn on **This chat → Check result** before generating to ask the chat model
+to compare the finished picture with your original request, even when
+**Enhance prompt** adds detail. Changing the model beside this checkbox also
+changes the chat model. The check returns `match`,
 `partial` or `mismatch` with a short reason. It can be wrong and never
 triggers another render. A failed check, a pause before it starts or a
 90-second timeout leaves the saved picture unchecked.
 
-- **On this device**, WI remembers the checkbox. Its initial value comes
-  from `terminal.image.check` (default true). Turn it off to render directly
-  in an on-device chat without loading a chat model.
+- **On this device**, the checkbox starts at `terminal.image.check`
+  (default true) unless you [saved a default](#image-defaults) in the
+  window. Turn off both **Enhance prompt** and **Check result** to render
+  without a chat model.
 - **On a private server**, checks start off. Enabling a check sends the
   picture and prompt to that server. The app never saves this permission
   across restarts. Even with checks off, the picture and prompt stay in
@@ -224,8 +312,10 @@ triggers another render. A failed check, a pause before it starts or a
 
 Pictures are saved in `image_dir` (default `~/Pictures/wi`) as
 `<date>-<time>-<seed>.png`. The name never contains anything from the prompt.
-A `.json` file beside each picture contains the prompt, seed, preset, size,
-any step override and, where applicable, the reference name and strength.
+A `.json` file beside each picture contains the prompt before style
+activation words, seed, preset, size and any step override. Styled pictures
+also record the adapter ID, label and strength. A reference adds its name
+and, for variations, the change strength.
 Delete both files to remove the saved picture and its recipe. Pictures made
 in a conversation have a [separate copy in chat history](SECURITY.md#what-is-stored-and-for-how-long).
 

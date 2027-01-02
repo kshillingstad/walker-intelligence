@@ -17,9 +17,10 @@ What happens to the words, in order:
    single web-search `command`.
 2. **A picture.** The prefixes `image:` and `img:` (any case) bypass the
    routing model. The launcher sends the rest, up to 6,000 characters, to the
-   assistant window in [image mode](ASSISTANT.md#image-mode). By default the
-   conversation model [checks the picture](IMAGES.md#the-picture-check)
-   after generation. A request like "draw a fox" without the prefix goes
+   assistant window in [image mode](ASSISTANT.md#image-mode). This uses your
+   [image defaults](IMAGES.md#image-defaults), including prompt enhancement
+   before rendering and the picture check afterward. Both start on.
+   A request like "draw a fox" without the prefix goes
    through normal routing.
 3. **A label.** Anything else, up to 2,000 characters, gets one short call to
    the local model, which picks one of two labels:

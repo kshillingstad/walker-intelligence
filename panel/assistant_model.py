@@ -102,6 +102,28 @@ def rows(sessions, now):
     return out
 
 
+def agent_rows(items):
+    """Keep Activity order. A terminal row contains only known labels and numeric tmux identifiers."""
+    from wi import tmux, tmux_agents
+    out, seen = [], set()
+    for item in items[:tmux_agents.LIMIT] if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        ref, session, index = item.get("ref"), item.get("session"), item.get("index")
+        provider, state = item.get("provider"), item.get("state")
+        if (not isinstance(ref, str) or len(ref) > 38 or not tmux.REF.fullmatch(ref) or ref in seen
+                or ref.partition(":")[0] != item.get("pane")
+                or not isinstance(session, str) or not re.fullmatch(r"\$[0-9]{1,20}", session)
+                or type(index) is not int or not 0 <= index < 2**31
+                or not isinstance(provider, str) or provider not in tmux_agents.NAMES
+                or state not in ("open", "alert", "failed", "exited")):
+            continue
+        seen.add(ref)
+        out.append({"ref": ref, "title": tmux_agents.NAMES[provider], "state": state,
+                    "detail": f"Session {session[1:]} · Window {index} · {item['pane']}"})
+    return out
+
+
 def neighbour(sessions, current, step):
     """The id one row up or down from the open conversation; the first row when none is open."""
     ids = [s["id"] for s in sessions]
@@ -122,7 +144,7 @@ def default_model(models):
 
 
 def current_model(models, session=None, choice=None):
-    """The model the input row names: the open conversation's, else this window's last choice, else the default."""
+    """Use the open conversation's model, the current draft's choice or the default."""
     name = session.get("model") if session else choice
     if found := next((m for m in models if m["name"] == name), None):
         return found
@@ -782,8 +804,10 @@ def kept_settings(env):
         if target and target.is_file() and target.stat().st_size < 4096:
             data = json.loads(target.read_text())
             if isinstance(data, dict):
-                return {k: v for k, v in data.items() if (k == "approval" and v in config.APPROVAL_MODES)
-                        or (k == "review" and v is True) or (k == "image_check" and type(v) is bool)
+                return {k: image_style(v) if k == "image_style" else v for k, v in data.items() if (k == "approval" and v in config.APPROVAL_MODES)
+                        or (k in ("review", "show_agents") and v is True) or (k in ("image_check", "image_enhance") and type(v) is bool)
+                        or (k == "prompt_model" and config.host_model(v))
+                        or (k == "image_style" and bool(image_style(v)))
                         or (k == "image_preset" and isinstance(v, str) and config.PRESET.fullmatch(v))
                         or (k == "image_shape" and v in shape_names())}
     except (OSError, ValueError):
@@ -802,13 +826,15 @@ def read_review(env):
 
 
 def write_settings(env, **changes):
-    """Share the approval and picture preferences without persisting per-chat grants."""
+    """Share window preferences without persisting per-chat grants."""
     if not (target := approval_file(env)):
         return False
     data = {**kept_settings(env), **changes}
+    if "image_style" in data:
+        data["image_style"] = image_style(data["image_style"])
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        engine.write_private(target, json.dumps({k: v for k, v in data.items() if v or k == "image_check"}) + "\n")
+        engine.write_private(target, json.dumps({k: v for k, v in data.items() if v or k in ("image_check", "image_enhance")}) + "\n")
     except OSError:
         return False
     return True
@@ -837,12 +863,16 @@ def verdict_text(item):
 def caption_of(direct):
     """A directly made picture's small print: the preset, how long it took, what it started from."""
     bits = [one_line(str(direct.get("preset") or ""), 32)]
+    if style := image_style(direct):
+        bits.append(f"{one_line(direct.get('lora_label') or 'LoRA', 64)} × {style['lora_strength']:g}")
     if image_steps(direct):
         bits.append(f"{direct['steps']} steps")
     if isinstance(direct.get("seconds"), (int, float)):
         bits.append(f"{direct['seconds']:g} s")
     if direct.get("had_reference"):
         bits.append("from a reference" + (f" at strength {direct['strength']:g}" if isinstance(direct.get("strength"), (int, float)) else ""))
+    if direct.get("enhance_skipped"):
+        bits.append("Enhancement skipped · original prompt used")
     if isinstance(n := direct.get("unused_words"), int) and n > 0:
         bits.append(f"the last {n} words were not used")
     return " · ".join(b for b in bits if b)
@@ -855,13 +885,22 @@ def tool_caption(output):
 
 
 def shape_names():
-    return ["auto", "square", "wide", "tall"]
+    return ["auto", *config.IMAGE_SIZES]
 
 
 def image_steps(recipe):
     """Only reuse a supported step count from a recorded generation."""
     steps = recipe.get("steps")
     return {"steps": steps} if type(steps) is int and 1 <= steps <= 60 else {}
+
+
+def image_style(recipe):
+    """Allow only a library ID and strength to travel with a picture, never a path or trigger."""
+    from wi.image import LORA_ID, valid_lora_strength
+    if isinstance(recipe, dict) and isinstance(recipe.get("lora"), str) and LORA_ID.fullmatch(recipe["lora"]):
+        if valid_lora_strength(recipe.get("lora_strength")):
+            return {"lora": recipe["lora"], "lora_strength": recipe["lora_strength"]}
+    return {}
 
 
 def preset_labels(presets):
@@ -960,12 +999,15 @@ def view_items(messages, permissions=(), running=False, session=None, models=(),
                 asked = None                                    # a picture is tried again, not asked of another model
                 if direct.get("state") != "making" and shown:
                     path = direct.get("path") or shown[0].get("path")
-                    out.append(picture({**shown[0], "path": path}, f"{mid}:made", caption=caption_of(direct),
-                                       saved=direct.get("path") or "", cache=shown[0].get("path") or ""))
+                    made = picture({**shown[0], "path": path}, f"{mid}:made", caption=caption_of(direct),
+                                   saved=direct.get("path") or "", cache=shown[0].get("path") or "")
+                    if direct.get("rendered_prompt"):
+                        made["rendered_prompt"] = plain(direct["rendered_prompt"])
+                    out.append(made)
                     check = {"kind": "check", "key": f"{mid}:check", "state": "unchecked", "reason": "",
-                             "request": {"text": plain(words), "preset": direct.get("preset") or None, "size": direct.get("size") or None,
+                             "request": {"text": made.get("rendered_prompt") or plain(words), "preset": direct.get("preset") or None, "size": direct.get("size") or None,
                                          "ref": ref or None, "strength": direct.get("strength") if ref else None, "path": path,
-                                         **image_steps(direct)}}
+                                         **image_steps(direct), **image_style(direct)}}
                     out.append(check)
                 continue
             said, docs, _ = split_sent(plain(words))
@@ -1475,11 +1517,11 @@ def versions(messages):
             shown = [p for p in parts if p.get("type") == "image"]
             path = direct.get("path") or (shown[0].get("path") if shown else "")
             if direct.get("state") != "making" and shown and path:
-                words = plain("\n".join(p.get("text") or "" for p in parts if p.get("type") == "text"))
+                words = plain(direct.get("rendered_prompt") or "\n".join(p.get("text") or "" for p in parts if p.get("type") == "text"))
                 ref = direct.get("reference") or None
                 out.append({"key": f"{mid}:made", "path": path, "prompt": words, "preset": direct.get("preset") or None, "size": direct.get("size") or None,
                             "seed": number(direct.get("seed")), "ref": ref, "strength": number(direct.get("strength")) if ref else None,
-                            **image_steps(direct)})
+                            **image_steps(direct), **image_style(direct)})
         elif m.get("role") == "assistant":
             tool, count = None, 0
             for p in parts:
@@ -1816,7 +1858,7 @@ class Engine:
 
     def presets(self):
         """Preset names, labels, default and strength (None when the slider does not apply)."""
-        from wi import image
+        from wi import image, lora
         cfg = config.load(self.env)
         names, able = image.presets(cfg), image.with_reference(cfg)
         watch = []
@@ -1826,6 +1868,13 @@ class Engine:
             try:
                 if root.resolve() == root and root.is_dir():
                     watch.append(str(root))
+                    styles = root / "lora"
+                    if not styles.is_symlink() and styles.is_dir():
+                        watch.append(str(styles))
+                        for slug in sorted(lora.FAMILIES):
+                            family = styles / slug
+                            if not family.is_symlink() and family.is_dir():
+                                watch.append(str(family))
                     if not folder.is_symlink() and folder.is_dir():
                         watch.append(str(folder))
                         for i, child in enumerate(folder.iterdir()):
@@ -1836,6 +1885,8 @@ class Engine:
             except (OSError, RuntimeError):
                 pass
         return {"names": names, "default": image.default_preset(names) if names else "", "edits": image.edit_presets(cfg),
+                "loras": {key: [{k: s[k] for k in ("id", "label", "strength", "trigger")} for s in entries]
+                          for key, entries in lora.discover(cfg).items()},
                 "watch": sorted(watch), "library_notes": cfg.get("library_notes", []),
                 "labels": {n: image.preset_label(cfg, n) for n in names},
                 "steps": {n: image.sampling_steps(cfg, n) for n in names},
@@ -1844,8 +1895,17 @@ class Engine:
 
     def image_settings(self):
         saved = kept_settings(self.env)
-        return {"image_check": saved.get("image_check", config.load(self.env)["image_check"]),
-                "image_preset": saved.get("image_preset"), "image_shape": saved.get("image_shape", "auto")}
+        cfg = config.load(self.env)
+        return {"image_check": saved.get("image_check", cfg["image_check"]),
+                "image_enhance": saved.get("image_enhance", cfg["image_enhance"]), "prompt_model": saved.get("prompt_model"),
+                "image_preset": saved.get("image_preset"), "image_shape": saved.get("image_shape", "auto"),
+                **({"image_style": saved["image_style"]} if "image_style" in saved else {})}
+
+    def preview_prompt(self, text, preset, **options):
+        from wi import image, image_prompt
+        cfg = config.load(self.env)
+        image.presets(cfg)  # Include prompt budgets from discovered image models, just as when rendering.
+        return image_prompt.enhance(cfg, text, preset, **options)
 
     def set_image_settings(self, settings):
         return write_settings(self.env, **settings)
@@ -1862,6 +1922,46 @@ class Engine:
 
     def set_review(self, on):
         return write_settings(self.env, review=on is True)
+
+    def show_agents(self):
+        return kept_settings(self.env).get("show_agents") is True
+
+    def set_show_agents(self, on):
+        return write_settings(self.env, show_agents=on is True)
+
+    def terminal_agents(self):
+        from wi import tmux_agents
+        return agent_rows(tmux_agents.activity(self.env))
+
+    def agent_projects(self):
+        """Scan only when opening the agent launcher. Keep Git remotes out of the picker."""
+        from wi import projects
+        cfg = config.managed(self.env)
+        config.refuse_if_paused(cfg)
+        if not cfg["tmux_enabled"]:
+            raise WiError("tmux_disabled", "Local tmux access is off.")
+        return [(os.path.basename(path), path) for repo in projects.scan(self.env)
+                if isinstance(path := repo.get("path"), str) and path.isprintable() and os.path.isabs(path) and os.path.isdir(path)]
+
+    def start_agent(self, provider, directory):
+        from wi import agent_terminal
+        return agent_terminal.start_agent(provider, directory, self.env)
+
+    def agent_sessions(self):
+        from wi import agent_terminal
+        return agent_terminal.saved_sessions(self.env)
+
+    def resume_agent(self, provider, ident, directory):
+        from wi import agent_terminal
+        return agent_terminal.resume_agent(provider, ident, directory, self.env)
+
+    def open_agent(self, ref):
+        """Recheck the live agent reference before revealing its own terminal."""
+        from wi import agent_terminal
+        try:
+            agent_terminal.open_agent(ref, self.env)
+        except OSError:
+            raise WiError("tmux_unavailable", "Could not reach the terminal agent.") from None
 
     def identity(self, client=None):
         """Which server this is: the one `client` talks to, or the one recorded as running now (None when none is).

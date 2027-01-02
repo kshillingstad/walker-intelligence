@@ -37,6 +37,99 @@ class CacheCommands(unittest.TestCase):
             code = models.run([*args, "--json"])
         return code, json.loads(out.getvalue())
 
+    def lora(self):
+        header = {f"transformer.transformer_blocks.0.attn.to_q.lora_{key}.weight": {
+            "dtype": "F16", "shape": shape, "data_offsets": [start, start + 16]}
+            for key, shape, start in (("A", [2, 4], 0), ("B", [4, 2], 16))}
+        raw = json.dumps(header).encode()
+        payload = len(raw).to_bytes(8, "little") + raw + bytes(32)
+        args = ["hf", "--kind", "lora", "--repo", "example/adapter", "--revision", self.item[3],
+                "--file", "diffusers/pytorch_lora_weights.safetensors", "--sha256", sha256(payload).hexdigest(),
+                "--bytes", str(len(payload)), "--family", "flux1-dev", "--as", "ink.safetensors"]
+        return self.library / "lora/flux1-dev/ink.safetensors", payload, args
+
+    def test_pinned_lora_round_trip_keeps_local_preferences_out_of_the_cache(self):
+        file, payload, args = self.lora()
+        file.parent.mkdir(parents=True)
+        file.write_bytes(payload)
+        self.assertEqual(self.cli("seed", *args)[0], 0)
+        file.unlink()
+        self.assertEqual(self.cli("verify", *args)[0], 0)
+        self.assertFalse(file.exists())
+        prefs = ["--label", "Ink lines", "--trigger", "ink illustration", "--strength", "0.6"]
+        self.assertEqual(self.cli("pull", *args, *prefs)[1]["result"][0]["source"], "cache")
+        self.assertEqual(file.read_bytes(), payload)
+        self.assertEqual(json.loads(file.with_suffix(".json").read_text()),
+                         {"label": "Ink lines", "trigger": "ink illustration", "strength": 0.6})
+        self.assertEqual(self.cli("pull", *args, *prefs)[1]["result"][0]["source"], "installed")
+        snapshot = self.hub / "models--example--adapter/snapshots" / self.item[3]
+        self.assertTrue((snapshot / "diffusers/pytorch_lora_weights.safetensors").is_file())
+        self.assertFalse(list(self.hub.rglob("ink*")))
+        config.path().write_text(json.dumps({"image_runner": "/example/sd-cli", "image_backend": "runner",
+            "image_runner_presets": {"dev": ["--diffusion-model", "/example/flux1-dev-q6_K.gguf"],
+                                     "fast": ["-m", "/example/schnell-aio-q6_K.gguf"]}}))
+        listed = self.cli("list")[1]["result"]["loras"]
+        self.assertEqual(list(listed), ["dev"])
+        self.assertEqual(listed["dev"][0]["label"], "Ink lines")
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(StringIO()):
+            self.assertEqual(models.run(["list"]), 0)
+        self.assertRegex(out.getvalue(), r"LoRA\s+Ink lines\s+·\s+0\.6")
+
+    def test_lora_rejects_ambiguous_family_names_and_unsafe_input_before_network(self):
+        file, _, args = self.lora()
+        with patch("wi.model_pull._request") as request:
+            for options in [args[:-4], args + ["--family", "../other"], args + ["--as", "../bad.safetensors"],
+                            args + ["--file", "not-a-lora.gguf"], args + ["--as", "pretend.gguf"],
+                            args + ["--trigger", "<lora:bad:1>"], args + ["--strength", "2"],
+                            args + ["--strength", "nan"], self.args + ["--label", "test"],
+                            self.args + ["--as", "oops.gguf"], self.args + ["--family", "flux1-dev"]]:
+                with self.subTest(options=options):
+                    self.assertEqual(self.cli("pull", *options, "--allow-upstream")[0], 2)
+            self.assertEqual(self.cli("seed", *args, "--trigger", "drawing")[0], 2)
+            self.assertEqual(self.cli("verify", *args, "--strength", "0.8")[0], 2)
+            request.assert_not_called()
+        self.assertFalse(file.parent.exists())
+
+    def test_lora_existing_sidecar_is_preserved_and_symlinks_never_followed(self):
+        file, _, args = self.lora()
+        file.parent.mkdir(parents=True)
+        sidecar = file.with_suffix(".json")
+        sidecar.write_text('{"label":"Existing"}')
+        with patch("wi.model_pull._request") as request:
+            self.assertEqual(self.cli("pull", *args, "--label", "Change")[1]["error"]["code"], "cache_invalid")
+            self.assertEqual(json.loads(sidecar.read_text()), {"label": "Existing"})
+            sidecar.unlink()
+            sidecar.symlink_to(self.hub / "outside.json")
+            self.assertNotEqual(self.cli("pull", *args, "--label", "Ink")[0], 0)
+            sidecar.unlink()
+            file.parent.rmdir()
+            file.parent.symlink_to(self.hub)
+            self.assertNotEqual(self.cli("pull", *args, "--label", "Ink")[0], 0)
+            request.assert_not_called()
+        self.assertFalse(list(self.hub.iterdir()))
+
+    def test_failed_lora_pulls_leave_no_sidecar_and_never_forward_metadata(self):
+        file, _, args = self.lora()
+        with patch("wi.model_pull._request") as request:
+            self.assertEqual(self.cli("pull", *args, "--label", "Ink", "--trigger", "print")[1]["error"]["code"], "cache_invalid")
+            self.assertEqual(request.call_args.args[1]["mode"], "get")
+            self.assertFalse({"trigger", "label", "strength", "family", "metadata"} & request.call_args.args[1].keys())
+        self.assertEqual(list(file.parent.iterdir()), [])
+
+    def test_pinned_non_adapter_is_rejected_before_publication_or_seeding(self):
+        file, _, args = self.lora()
+        pins = ["--bytes", str(len(self.payload)), "--sha256", self.digest]
+        def download(host, spec, dest):
+            dest.write(self.payload)
+        with patch("wi.model_pull._request", side_effect=download) as request:
+            _, response = self.cli("pull", *args, *pins, "--label", "Ink")
+            self.assertEqual(response["error"]["code"], "cache_invalid")
+            self.assertEqual(list(file.parent.iterdir()), [])
+            file.write_bytes(self.payload)
+            self.assertEqual(self.cli("seed", *args, *pins)[1]["error"]["code"], "cache_invalid")
+            request.assert_called_once()
+
     def test_seed_verify_pull_and_retry(self):
         self.file.write_bytes(self.payload)
         self.assertEqual(self.cli("seed", *self.args)[0], 0)

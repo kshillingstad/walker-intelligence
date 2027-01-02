@@ -74,6 +74,48 @@ def selftest(app, win, backend, shot):
     def script():
         yield lambda: win.state == "down" and win.start.get_visible(), "the engine is shown as stopped"
         check(win.pages.get_visible_child_name() == "empty", "the blank pane comes first")
+        agents = win.agents
+        yield lambda: agents.toggle.get_sensitive(), "the agent preference is ready"
+        check(not agents.toggle.get_active() and "list-agents" not in backend.heard,
+              "the sidebar does not discover agents until enabled")
+        agents.toggle.set_active(True)
+        yield lambda: backend.agents_enabled and agents.rows and agents.rows[0], "shows third-party agents separately"
+        agents.list.get_first_child().emit("clicked")
+        yield lambda: ("open-agent", backend.agents[0]["ref"]) in backend.heard and not agents.opening, "opens the chosen pane"
+        agents.add.emit("clicked")
+        launch = agents.dialog
+        yield lambda: launch and len(launch.folders) == 3, "loads local projects on demand"
+        check(not launch.start.get_sensitive(), "no implicit project handoff")
+        launch.projects.set_selected(2)
+        launch.provider.set_selected(2)
+        check(launch.path.get_text() == "/work/website" and launch.start.get_sensitive(), "shows the exact project path")
+        launch.start.emit("clicked")
+        yield lambda: ("open-agent", "%9:" + "a" * 16) in backend.heard, "opens the newly launched agent"
+        check(("start-agent", "claude", "/work/website") in backend.heard and not agents.dialog and not win.current,
+              "the CLI starts in its own folder and does not create a WI chat")
+        yield lambda: not agents.opening, "the terminal was focused"
+        agents.add.emit("clicked")
+        launch = agents.dialog
+        check("saved-agents" not in backend.heard, "the new chat form does not read session history")
+        launch.pages.set_visible_child_name("resume")
+        saved = launch.saved
+        yield lambda: len(saved.items) == 3, "the Resume tab finds local Codex and Claude sessions"
+        check(not launch.start.get_sensitive(), "the picker needs an explicit choice")
+        saved.results.select_row(saved.results.get_row_at_index(0))
+        saved.search.set_text("no match")
+        check(not saved.selection() and not launch.start.get_sensitive(), "filtering clears a hidden selection")
+        saved.search.set_text("EXAMPLE")
+        saved.providers.set_selected(2)
+        check(saved.results.get_row_at_index(1) is None, "project and provider filters combine")
+        saved.results.select_row(saved.results.get_row_at_index(0))
+        check(launch.directory == "/work/example" and launch.start.get_label() == "Resume session",
+              "resume uses the selected session's own directory")
+        launch.start.emit("clicked")
+        yield lambda: ("open-agent", "%10:" + "b" * 16) in backend.heard, "opens the resumed terminal"
+        check(("resume-agent", "claude", "00000002-1234-4000-8000-000000000002", "/work/example") in backend.heard
+              and not agents.dialog and not win.current, "resumes only the requested session and leaves WI chat alone")
+        agents.toggle.set_active(False)
+        yield lambda: not backend.agents_enabled and not agents.scroll.get_visible(), "agent list can be hidden"
         win.start.emit("clicked")
         yield lambda: win.state == "up" and len(win.rows()) == 6, "the list fills after Start"
         rows = win.rows()
@@ -331,7 +373,7 @@ def selftest(app, win, backend, shot):
         yield lambda: len(win.rows()) == 6 and win.current is None and win.pages.get_visible_child_name() == "empty", "delete"
         check(calls("delete") == [("delete", "ses_made1")], "one conversation was deleted")
 
-        # Image mode: the words go to the image program, not the model.
+        # Image mode has its own local helper. A preview never sends a chat or starts a render.
         yield lambda: win.presets["names"] == ["fast", "quality", "sketch"], "the image presets are read"
         check(not win.imagerow.get_visible() and not win.preset_menu.get_visible() and win.placeholder.get_text() == model.ASK, "image mode starts off")
         win.imaging.set_active(True)
@@ -342,6 +384,43 @@ def selftest(app, win, backend, shot):
         check(names == ["FLUX.1 Schnell · Fast", "FLUX.1 Dev · Quality", "sketch"] and win.preset_menu.get_selected() == 0 and win.preset == "fast",
               f"the presets are listed by label, the default chosen: {names}")
         check(not win.refrow.get_visible(), "no strength without a reference")
+        check(win.prompt.toggle.get_active() and win.prompt.effective == "example:9b" and not win.effort.get_visible(),
+              "on-device enhancement is on by default, independent of chat effort")
+        win.gear.popup()
+        check(win.gear.get_active() and win.scope.get_text() == "New chat" and win.imagerow.get_visible()
+              and not win.chat_options.get_visible(), "the composer gear opens settings for this chat only")
+        check(win.style.root.get_visible() and not win.style.recipe(), "compatible styles are opt-in")
+        win.style.restore({"lora": "b" * 16, "lora_strength": 1})
+        win.controls()
+        check(win.style.missing and not win.go.get_sensitive() and not win.save_defaults.get_sensitive(),
+              "a missing style cannot silently draw or be saved")
+        win.style.picker.set_selected(1)
+        check(win.style.row.get_visible() and win.style.scale.get_value() == 0.8 and "ink lines" in win.style.hint.get_text()
+              and win.go.get_sensitive(), "choosing a style shows its default influence and trigger")
+        win.style.scale.set_value(0.65)
+        win.key(None, Gdk.KEY_Escape, 0, 0)
+        check(not win.gear.get_active() and not win.closed, "Escape closes chat settings first")
+        win.prompt.picker.set_selected(2)
+        check(win.prompt.effective == "lab/other:9b" and win.chat_model(None)["name"] == "example:9b", "changing helper leaves chat alone")
+        win.buffer.set_text("a red cube")
+        win.prompt.preview.emit("clicked")
+        yield lambda: win.prompt.original is not None, "a local preview is ready"
+        check(not calls("image") and win.text() == "a red cube\nSoft side lighting." and not win.prompt.toggle.get_active(),
+              "the preview is editable and will not be enhanced twice")
+        win.new()
+        check(not win.style.recipe(), "a new chat does not inherit the last style")
+        win.style.picker.set_selected(1)
+        win.style.scale.set_value(0.65)
+        check(win.prompt.model is None and win.prompt.original == "a red cube" and not win.prompt.toggle.get_active(),
+              "a new chat gets the default helper and keeps the previewed draft literal")
+        win.prompt.preview.emit("clicked")
+        check(win.text() == "a red cube" and win.prompt.toggle.get_active(), "Undo restores the exact draft and automatic mode")
+        win.prompt.picker.set_selected(2)
+        win.prompt.preview.emit("clicked")
+        win.buffer.set_text("a different draft")
+        yield lambda: not win.prompt.pending, "a changed draft cancels a pending preview"
+        check(win.text() == "a different draft" and win.prompt.original is None, "a late preview never replaces new words")
+        win.buffer.set_text("")
         check(win.check_result.get_active() and win.check_picker.get_visible()
               and win.check_picker.get_popover() is win.model_menu, "image checks expose the chat model without leaving Image")
         check(win.go.get_label() == "Generate" and win.steps.get_value_as_int() == 4, "the action and sampling default are explicit")
@@ -355,7 +434,7 @@ def selftest(app, win, backend, shot):
         clipboard.set_content(Gdk.ContentProvider.new_for_value(Gdk.Texture.new_from_bytes(png)))
         win.paste_image()
         yield lambda: len(win.chips) == 1 and win.refrow.get_visible(), "a GTK clipboard texture works as an image-mode reference"
-        check(win.steps.get_value_as_int() == 8, "the reference has its own default step count")
+        check(win.steps.get_value_as_int() == 8 and win.go.get_label() == "Vary image", "a variation has its own action and step count")
         previous = win.chips[0]
         clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/gif", gif))
         win.entry.emit("paste-clipboard")
@@ -372,9 +451,16 @@ def selftest(app, win, backend, shot):
         yield lambda: any(i["kind"] == "working" and i["text"].startswith("Step") for i, _ in win.drawn), "the program's progress shows"
         yield lambda: not win.busy() and kinds() == ["user", "image", "check"] and drawn("check").words.get_text() == "Matches the request", "the picture and its check"
         check(calls("image") == [("image", win.current, "a red cube on a white table", "fast", None, None, None)] and len(calls("send")) == sends,
-              "the words went to the image program whole, and nothing to the model")
+              "the original request is preserved without a chat turn")
+        check(calls("enhance") == [("enhance", "lab/other:9b", "a red cube on a white table")]
+              and drawn("image").item["rendered_prompt"].endswith("Soft side lighting."), "the actual enhanced text is shown")
+        win.prompt.toggle.set_active(False)
+        win.prompt.picker.set_selected(0)
         yield lambda: drawn("image").buttons, "the made picture is shown"
-        check(drawn("image").caption.get_text() == "fast · 0.4 s" and list(drawn("image").buttons) == ["folder", "path", "viewer"], "its caption names the preset")
+        check(calls("lora") == [("lora", "a" * 16, 0.65)] and drawn("check").item["request"]["lora_strength"] == 0.65,
+              "the exact style and strength reach the runner and the retry recipe")
+        check(drawn("image").caption.get_text() == "fast · Ink × 0.65 · 0.4 s" and list(drawn("image").buttons) == ["folder", "path", "viewer"],
+              "its caption names the preset and style")
         first = widgets()
         win.buffer.set_text("a slow picture")
         win.send()
@@ -387,6 +473,7 @@ def selftest(app, win, backend, shot):
         check(win.image_mode and win.strength.get_value() == 0.75 and os.path.basename(win.chips[0]["path"]).startswith("direct"), "with the preset's strength")
         win.preset_menu.set_selected(2)
         check(win.preset == "sketch" and not win.refrow.get_visible(), "a preset that takes no reference shows no strength")
+        check(not win.style.recipe() and not win.style.root.get_visible(), "changing generators clears an incompatible style")
         win.preset_menu.set_selected(1)
         check(win.preset == "quality" and win.refrow.get_visible() and win.strength.get_value() == 0.8, "each preset has its own")
         win.strength.set_value(0.6)
@@ -469,20 +556,40 @@ def selftest(app, win, backend, shot):
         for step_ in model.steps_for(model.parse_args(["--image=a green ball"]))[1:]:
             win.do(step_, {"image": "a green ball"})
         yield lambda: win.current not in (None, made) and not win.busy() and kinds() == ["user", "image", "check"], "the launcher's image: makes a picture in a new conversation"
-        check(win.image_mode and calls("image")[-1][2] == "a green ball", "in image mode")
+        check(win.image_mode and calls("image")[-1][2] == "a green ball" and calls("enhance")[-1][2] == "a green ball",
+              "the new chat gets the default enhancement")
+        fresh = win.current
+        win.open(made)
+        check(not win.prompt.toggle.get_active() and backend.image_options["image_enhance"], "an existing chat kept its own preference")
+        win.open(fresh)
+        check(win.prompt.toggle.get_active(), "returning to another chat restores its own image preferences")
+        yield lambda: win.convo.loaded, "the launcher conversation loaded again"
         win.imaging.set_active(False)
         for ident in (win.current, made):
             win.delete(ident)
         yield lambda: len(win.rows()) == 6 and win.current is None, "the picture conversations are deleted again"
 
         notes = lambda: [item["text"] for item, _ in win.drawn if item["kind"] == "note"]
+        check(len(calls("enhance")) == 2, "turning off enhancement preserves subsequent requests in that conversation")
         win.picks["lab/other:9b"].emit("clicked")
         check(win.picker.get_label() == hostile and not calls("switch"), "a model chosen with no conversation open is for the next one")
+        check(win.effort.get_visible() and set(win.effort_picks) == {"", "low", "medium", "high"}, "model-specific effort choices")
+        win.gear.popup()
+        check(win.chat_options.get_visible() and not win.imagerow.get_visible(), "in chat the gear holds effort and work settings")
+        win.gear.popdown()
+        win.effort_picks["high"].emit("clicked")
+        check(win.effort_picks["high"].get_active() and not calls("effort"), "a blank chat remembers its draft effort")
         win.buffer.set_text("second opinion")
         win.send()
         yield lambda: not win.busy() and kinds() == ["user", "text", "again"], "the new conversation is answered"
         check(calls("create")[-1] == ("create", "second opinion", "lab/other:9b"), "it was created on the chosen model")
         first = win.current
+        check(backend.client.find(first)["effort"] == "high", "effort is applied from the first turn")
+        win.effort_picks[""].emit("clicked")
+        yield lambda: not win.switching and win.effort_picks[""].get_active(), "restore the configured effort"
+        win.effort_picks["low"].emit("clicked")
+        yield lambda: not win.switching and win.effort_picks["low"].get_active(), "change effort in the same chat"
+        check(calls("effort") == [("effort", first, ""), ("effort", first, "low")], "only the selected session was changed")
         check(win.rows()[0].tags == [hostile] and list(drawn("again").buttons) == ["example:9b"] and not notes(), "its row is tagged")
         win.pick("absent:1b")
         check(win.choice == "lab/other:9b" and not calls("switch"), "a model that is not installed cannot be chosen")
@@ -492,6 +599,9 @@ def selftest(app, win, backend, shot):
         check(win.switching and win.text() == "too soon" and calls("send")[-1][2] == "second opinion", "nothing is sent while the model is changing")
         win.buffer.set_text("")
         yield lambda: notes() == ["Switched to Example"], "switching says so in the conversation"
+        check(set(win.effort_picks) == {"", "none", "medium"} and win.effort_picks[""].get_active()
+              and win.effort_picks["medium"].get_label() == "On",
+              "changing models resets the override and shows just Off and On for binary thinking")
         check(calls("switch") == [("switch", first, "example:9b")] and win.picker.get_label() == "Example" and win.rows()[0].tags == []
               and kinds()[-1] == "note" and list(drawn("again").buttons) == ["example:9b"], "the conversation is on the default model now")
         win.buffer.set_text("and again")
@@ -719,8 +829,8 @@ def selftest(app, win, backend, shot):
         yield lambda: len(calls("reply")) == before + 2 and not win.busy(), "Run locally instead refuses it, and the same task then runs here"
         again_ = backend.client.calls[-1]
         check(calls("reply")[before] == ("reply", far, False) and calls("note")[-1][1] == far and local in calls("note")[-1][2] and not confirms(), "nothing was confirmed or sent")
-        check(calls("reply")[-1][2] is True and card_of(calls("reply")[-1][1]).words.get_text() == "You chose this device: ran the task on this device", f"the local run needed no second card: {again_}")
         yield lambda: completed_step(calls("reply")[-1][1]), "the local work result is drawn"
+        check(calls("reply")[-1][2] is True and card_of(calls("reply")[-1][1]).words.get_text() == "You chose this device: ran the task on this device", f"the local run needed no second card: {again_}")
         step = completed_step(calls("reply")[-1][1])
         check(step.fold.get_label() == "Ran on Example (this device) in 2.5 s" and not step.tag.get_visible() and not win.remote.get_visible(), "the step says where it ran: here")
         step.fold.set_expanded(True)
@@ -960,7 +1070,9 @@ def selftest(app, win, backend, shot):
             yield lambda: not win.busy() and not win.text() and drawn("check", -1).words.get_text() == "Matches the request", f"a picture is made: {words_}"
         yield lambda: win.strip.get_visible() and len(win.thumbs) == 3, "the strip holds every picture made in the conversation"
         found = win.found_versions
-        check([v["prompt"] for v in found] == ["a red fox in a green hat", "a cube, first try", "a cube, second try"] and all(win.thumbs[v["key"]].get_tooltip_text() == v["prompt"] for v in found),
+        first_cube, second_cube = ("a cube, " + which + " try\nSoft side lighting." for which in ("first", "second"))
+        check([v["prompt"] for v in found] == ["a red fox in a green hat", first_cube, second_cube]
+              and all(win.thumbs[v["key"]].get_tooltip_text() == v["prompt"] for v in found),
               "oldest first, each with its words on hover")
         yield lambda: all(win.thumbs[v["key"]].get_child() is not None for v in found), "each a thumbnail"
         original = win.presets
@@ -970,15 +1082,23 @@ def selftest(app, win, backend, shot):
         check(win.preset == "quality", "a saved edit selects the combined preset when the old entry is gone")
         win.presets = original
         win.thumbs[found[1]["key"]].emit("clicked")
-        check(win.text() == "a cube, first try" and win.version == found[1]["key"] and win.seed == found[1]["seed"] and win.keep.get_sensitive()
+        check(win.text() == first_cube and win.version == found[1]["key"] and win.seed == found[1]["seed"] and win.keep.get_visible()
               and win.keep.get_label() == f"Keep seed {found[1]['seed']}" and win.thumbs[found[1]["key"]].has_css_class("chosen"), "a click loads that picture's request back")
+        win.prompt.preview.emit("clicked")
+        win.prompt.preview.emit("clicked")
+        check(win.text() == first_cube and not win.prompt.toggle.get_active(), "cancel on a saved version keeps its rendered text literal")
+        win.prompt.preview.emit("clicked")
+        yield lambda: win.prompt.original is not None, "preview on a previous version"
+        win.prompt.preview.emit("clicked")
+        check(win.text() == first_cube and not win.prompt.toggle.get_active(), "undo preserves the saved version without double enhancement")
         check(win.key(None, Gdk.KEY_Left, 0, alt) is True and win.version == found[0]["key"] and win.text() == "a red fox in a green hat" and win.shape == "wide", "Alt+Left steps to the one before, with its shape")
         win.newer.emit("clicked")
         win.key(None, Gdk.KEY_Right, 0, alt)
         win.key(None, Gdk.KEY_Right, 0, alt)
-        check(win.version == found[2]["key"] and win.text() == "a cube, second try", "the buttons and Alt+Right step forward, and stop at the newest")
+        check(win.version == found[2]["key"] and win.text() == second_cube, "the buttons and Alt+Right step forward, and stop at the newest")
         win.thumbs[found[1]["key"]].emit("clicked")
         win.keep.set_active(True)
+        enhancements = len(calls("enhance"))
         win.buffer.set_text("a cube, first try, at night")
         win.send()
         yield lambda: not win.busy() and len(win.thumbs) == 4, "with Keep seed the changed words are made again"
@@ -987,6 +1107,7 @@ def selftest(app, win, backend, shot):
         drawn("check", -1).again.emit("clicked")
         yield lambda: not win.busy() and len(win.thumbs) == 5, "Try again makes another"
         check(len(calls("seed")) == seeds and calls("image")[-1][2] == "a cube, first try, at night", "with the same words and a new seed")
+        check(len(calls("enhance")) == enhancements, "saved versions and retries never enhance twice")
         win.buffer.set_text("")
         win.imaging.set_active(False)
         check(not win.strip.get_visible() and win.key(None, Gdk.KEY_Left, 0, alt) is False, "outside image mode there is no strip, and Alt+Left is the input's own")
@@ -1098,7 +1219,7 @@ def selftest(app, win, backend, shot):
 
         win.new()
         win.settings_loaded = False
-        backend.image_options.update(image_check=False, image_shape="tall", image_preset="fast")
+        backend.image_options.update(image_enhance=False, image_check=False, image_shape="tall", image_preset="fast")
         win.do("image", {"image": "a direct image without chat inference"})
         check(win.pending_image and not win.busy(), "the launcher waits for saved image settings")
         win.load_settings()
@@ -1106,10 +1227,10 @@ def selftest(app, win, backend, shot):
         check(calls("image_only") and calls("image")[-1][3:5] == ("fast", "tall")
               and calls("image_options")[-1][1] is False and drawn("check").words.get_text() == "Not checked",
               "an unchecked picture can start a chat without preparing the text model")
-        win.review_in_images.set_active(True)
-        check(win.reviewing.get_active(), "prompt review in Tune matches the approvals menu")
-        win.reviewing.set_active(False)
-        check(not win.review_in_images.get_active(), "the approval toggle also updates Tune")
+        win.shape_menu.set_selected(2)
+        check(backend.image_options["image_shape"] == "tall", "shape stays in this chat")
+        win.save_defaults.emit("clicked")
+        yield lambda: backend.image_options["image_shape"] == "wide", "only explicit image defaults are saved"
         win.presets["edits"] = ["quality"]
         win.presets["strength"]["quality"] = None
         reference = [{"name": "boat.png", "path": "/example/boat.png", "kind": "image", "ours": False}]
@@ -1350,6 +1471,7 @@ def selftest(app, win, backend, shot):
         win.picks[name].emit("clicked")
         win.host_dialog.confirm.emit("clicked")
         yield lambda: win.host_banner.get_visible(), "the selected host is visible"
+        check(not win.effort.get_visible(), "local effort is hidden for a server")
         check("Home" in win.host_name.get_text() and not win.worker.get_visible() and not routed,
               "a chat-only host has no work picker and selection alone sends nothing")
         win.send()
@@ -1360,6 +1482,8 @@ def selftest(app, win, backend, shot):
               f"the attachment was sent and the grant belongs only to this chat: {first}, {win.host_grants}")
         win.imaging.set_active(True)
         check(win.host_banner.get_visible(), "image mode still shows where picture checks go")
+        win.prompt.toggle.set_active(True)
+        check(win.prompt.effective == "example:9b", "automatic enhancement stays on-device in a server chat")
         check(not win.check_result.get_active() and "server" in win.image_notice.get_text(), "local checks do not grant private checks")
         win.check_result.set_active(True)
         check(win.check_picker.get_label() == "Home · Gemma 3" and "Home" in win.image_notice.get_text(),
@@ -1367,6 +1491,7 @@ def selftest(app, win, backend, shot):
         win.buffer.set_text("a tall tree")
         win.send()
         yield lambda: not win.busy() and kinds()[-1:] == ["check"], "the picture is checked"
+        check(calls("enhance")[-1] == ("enhance", "example:9b", "a tall tree"), "only the local helper prepared the prompt")
         check(routed[-1] == ("image_turn", grant) and calls("image_options")[-1][1] and calls("check_model")[-1][1] == name,
               "picture checks carry the selected model and approval")
         win.imaging.set_active(False)

@@ -117,14 +117,15 @@ keeps its current colors.
 - **Privacy and data** in the approvals menu lets you review and
   [delete local data](SECURITY.md#deleting). This is available with the
   engine stopped too.
-- **The model menu** beside **Image** shows the current chat model, even
+- **The model menu** in chat mode shows the current chat model, even
   when only one is configured. Open it to refresh availability, switch the
   next reply to a different model, or [add a model or server](#models-and-servers).
-  Unavailable models are greyed out. The window remembers your last on-device
-  choice for new chats until it closes. The launcher and voice use the
-  configured default.
-- **The work model menu** beside it (“Work: …”, shown when more than one work model is configured) names the model a
-  hand-off to the work tool uses in this conversation: see [Work and remote models](#work-and-remote-models).
+  Unavailable models are greyed out. Each new chat starts with the
+  configured local model. You can change it before sending the first message.
+- **This chat** (the gear by the input) opens **Chat settings** with the
+  conversation title. Change [reasoning](#thinking-and-effort) and the
+  [work model](#work-and-remote-models) here. Switch to [Image mode](#image-mode)
+  to see picture controls in the same menu.
 - **Ask again** under a finished answer lists the other installed models. It starts a new conversation with the
   same title on that model, sends the same words (and the pictures and documents that went with them, if their files
   are still there) and opens it, so the two answers sit next to each other in the list.
@@ -159,6 +160,23 @@ Each new chat starts on this device. Switching models or closing the app
 ends the chat's connection grant. A dropped connection stops the request.
 Choosing a server leaves voice, unattended errands and separate work
 approvals unchanged.
+
+### Thinking and effort
+
+Open **This chat** before your first message or between replies. Supported
+on-device models in WI's OpenCode engine offer one of these controls.
+
+| Model | Control | Choices |
+|---|---|---|
+| Qwen 3.5, Gemma 4 | **Thinking** | Off, On |
+| GPT-OSS | **Effort** | Low, Medium, High |
+| Qwen 4 | **Effort** | Off, Low, High, Extra high |
+
+Try **Off** or **Low** for quick replies and **On** or **High** for a
+multi-step problem. More reasoning can take longer. **Default** restores
+the [configured setting](CONFIGURATION.md#config-keys-with-no-module-option).
+WI saves the choice with this conversation until you switch chat models.
+It leaves the work model, approvals and standalone OpenCode sessions alone.
 
 ## Focus mode
 
@@ -272,48 +290,59 @@ draft, expanded tool steps and focus in place.
 
 ## Image mode
 
-1. Turn on **Image** beside the input. Choose an [image model](IMAGES.md#presets)
-   and shape. **Auto shape** follows a reference or makes a square.
-2. Turn **Check result** off to render in an on-device chat without a
-   running chat model. Turn it on to have the model beside it
-   [compare the result with your prompt](IMAGES.md#the-picture-check).
-   Changing that model also changes the chat.
-3. Type up to 6,000 characters and press **Generate**. Your words go straight
-   to the image program.
+1. Turn on **Image** and choose an [image model](IMAGES.md#presets) by the
+   input. Describe your picture in up to 6,000 characters.
+2. Open **This chat** to adjust the shape or prompt. **Auto shape**
+   follows a reference or makes a square. **Enhance prompt** is on by
+   default. Choose a [local text model](IMAGES.md#prompt-enhancement)
+   under **Prompt model**. For your exact wording, turn enhancement off
+   and leave [**Style (LoRA)**](IMAGES.md#using-a-lora) at **None**.
+3. Optionally, choose **Preview** by the input to edit the suggestion or
+   **Undo** to restore your original text.
+4. Press **Generate**. WI uses your edited preview as written. If you skip
+   the preview, it adds detail automatically when **Enhance prompt** is on.
 
+In **This chat**, **Check result** asks the model beside it to
+[compare the picture with your request](IMAGES.md#the-picture-check) after
+rendering. Changing that model also changes the chat. Turn off both
+**Enhance prompt** and **Check result** to render without loading a chat model.
 A private server needs its own opt-in for checks. Even with checks off, a
 later chat turn can send the prompt and picture to the selected server.
 
-WI remembers your chosen image model, shape and on-device check preference
-across restarts. Turn **Image** off to return to chat. The launcher shortcut
-`image: a red cube` (or `img:`) starts a new chat in image mode.
+Image settings belong to this chat until the window closes. Choose
+**This chat → Use as image defaults** to save the image model, shape, style,
+**Enhance prompt**, **Prompt model** and on-device check preference for new
+chats. This never grants permission to send a picture to a server.
+The launcher shortcut `image: a red cube` (or `img:`) starts a new image
+chat with those defaults. Turn **Image** off to return to chat.
 
 ### Edit or refine a picture
 
 - **Use as reference** below a picture opens image mode and keeps your draft.
   You can also use **+** or paste one image. WI suggests an edit model when
   available unless you already picked a preset. For **Edit image**, describe
-  the change following the [model's guidance](IMAGES.md#reference-pictures).
-  When the **Change** slider appears, describe the whole scene. Higher
-  values allow larger changes.
-- **Tune → Steps** adjusts sampling from 1 to 60 on supported presets.
+  the change following the [model's guidance](IMAGES.md#generate-edit-or-make-a-variation).
+  For **Vary image**, describe the whole scene. Higher values on the
+  **This chat → Change** slider allow larger changes.
+- **This chat → Steps** adjusts sampling from 1 to 60 on supported presets.
   More steps take longer. **Reset** restores the preset's step count.
-- **Stop** cancels this picture and returns your prompt. **Try again** repeats
-  the request with a fresh seed.
+- **Stop** cancels this picture and returns your prompt. **Try again** reuses
+  the rendered prompt with a fresh seed, skipping enhancement.
 - Select a thumbnail above the input to restore its available settings
-  without generating anything. **Alt+Left** and **Alt+Right** move between
-  versions. Use **Tune → Keep seed** to compare variations with the same
+  and the words used for rendering. WI skips enhancement when you reuse
+  that prompt unchanged. **Alt+Left** and **Alt+Right** move between
+  versions. Use **This chat → Keep seed** to compare variations with the same
   starting noise.
 
-### Let chat write the prompt
+### Review a chat request
 
 Turn **Image** off and describe the picture in chat. To see the model's
 prompt first, enable **Review picture prompts** in the approvals menu.
-**Tune → Review prompts written by chat** controls the same setting.
+This setting applies across chats.
 In Smart and Auto, the card lets you change the prompt, preset or shape
 before **Make it**, or choose **Deny**. If you change the request, WI
-declines the original tool call and renders your version directly in the
-same conversation. **Allow everything in this conversation** skips review.
+declines the original tool call and renders your version without enhancement
+in the same conversation. **Allow everything in this conversation** skips review.
 
 ## Approvals
 
@@ -358,7 +387,7 @@ explain what still prompts and what a page can disclose.
 controls always require a decision.** Only the **Send to** button confirms
 a remote task. Smart and Auto also ask about unknown or malformed requests.
 
-- **Review picture prompts** lets you edit or deny a picture before it runs.
+- **Review picture prompts** lets you edit or deny a chat tool's image request.
   A prompt you are editing stays open when you switch to Auto.
 - **Always in this chat** on a card remembers that action category until
   the app exits. It is offered for pictures and window actions.
@@ -375,10 +404,10 @@ The assistant can hand a task to the work tool ([`wi work`](WORK.md)): a sandbox
 the files it is given and writes into one new output folder. `work_models` lists the models such a run may use; one
 whose provider is not the local one is **remote**: its task and the files it reads leave this device.
 
-- **The work model menu** (“Work: Example”, with a `remote` tag when it is one) sets what a hand-off from this
-  conversation would use. Choosing sends nothing. The local model is the default, the choice is the conversation's
-  own, and every new conversation starts local again. The choice travels to the assistant as one fixed line after your
-  words (`[work model: NAME]`, not drawn in your bubble); the approval rules apply to the actual request.
+- Open **This chat** in chat mode to choose a **work model** when several
+  are configured. Choosing sends nothing. Every new conversation starts
+  local. WI adds `[work model: NAME]` after your message for the assistant
+  and hides that line in your bubble. Approvals apply to the actual request.
 - **A local work request** that needs approval gets a card that says, in plain words: the task, the files or folder it reads, where the
   results are written, and the model with LOCAL spelled out. Its button is **Run here**.
 - **A remote work request** is a card of its own colour that says the same with REMOTE spelled out, and the line “This
@@ -503,7 +532,7 @@ drawn by GTK from its own widgets rather than read from the screen. With the sel
   destination. After following a link, the card omits the site.
 - A question answered without any tool (when it was about this computer, your memory or a file) cannot be told apart
   from one that needed none, so nothing marks it.
-- Image guidance comes from the preset. **Tune** can adjust steps on [supported presets](IMAGES.md#presets).
+- Image guidance comes from the preset. **This chat** lets you adjust steps on [supported presets](IMAGES.md#presets).
 - A document is not previewed, and an attached PDF or office document is only useful when the work model's sandbox can
   read it (`work_python`).
 - While a card waits, or a picture is being made, Send is a Stop button: what you type stays in the input until then.

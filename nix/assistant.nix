@@ -39,6 +39,8 @@ in
         ../panel/pictures.py
         ../panel/privacy_controls.py
         ../panel/model_settings.py
+        ../panel/model_download.py
+        ../panel/terminal_agents.py
       ];
     };
     dontConfigure = true;

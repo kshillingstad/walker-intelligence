@@ -22,6 +22,7 @@ import warnings
 from wi import agent, asks, config, direct_activity, engine, model_preferences
 from wi.cli import main
 from wi.commands import chat, release
+from wi.image import PROMPT_LIMIT
 from wi.result import UNAVAILABLE, USAGE, WiError
 
 # Hand-written protocol examples with synthetic IDs, dates and a two-pixel-wide PNG.
@@ -885,6 +886,65 @@ class Pictures(Case):
         self.assertEqual((out["session"], out["path"], out["check"]), (self.id, f"{self.pics}/made-0.png", {"verdict": "match", "reason": "everything asked for is there"}))
         self.assertEqual(steps, ["Step 1 of 4", "Checking the picture…"])
 
+    def test_enhancement_changes_the_render_but_keeps_the_original_request_and_check(self):
+        prompt = 'a cube labeled "A"'
+        rendered = prompt + "\nSoft side lighting."
+        cancel = threading.Event()
+        with mock.patch("wi.image_prompt.enhance", return_value=rendered) as enhance:
+            out = self.turn(prompt, "quality", "wide", enhance=True, prompt_model="base:9b", cancel=cancel)
+        enhance.assert_called_once_with(mock.ANY, prompt, "quality", mode="generate", model="base:9b", size="wide", cancel=cancel)
+        self.assertEqual((self.made[0]["prompt"], out["prompt"], out["rendered_prompt"]), (rendered, prompt, rendered))
+        kept, asked = (r["body"] for r in self.requests("/prompt"))
+        self.assertTrue(kept["text"].endswith(": " + prompt))
+        self.assertEqual(asked["text"], engine.CHECK.format(prompt=prompt))
+        mark = kept["metadata"]["wi"]
+        self.assertEqual((mark["prompt"], mark["rendered_prompt"]), (prompt, rendered))
+        restored = self.c.message(self.id, {"type": "user", "text": kept["text"], "metadata": kept["metadata"]}, [0])
+        self.assertEqual((restored["parts"][0]["text"], restored["direct"]["rendered_prompt"]), (prompt, rendered))
+        for invalid in (None, prompt, "a different subject", prompt + "\0", prompt + "x" * PROMPT_LIMIT):
+            self.assertNotIn("rendered_prompt", self.c.direct(dict(mark, rendered_prompt=invalid)))
+
+    def test_prompt_helper_knows_the_reference_mode_without_receiving_the_picture(self):
+        self.configure(image_dir=str(self.pics), image_runner="/test/sd-cli", image_runner_presets={"fast": ["a"], "quality": ["b"]},
+                       image_runner_options={"fast": {"reference": "init"}, "quality": {"reference": "edit"}})
+        ref = self.dir / "ref.png"
+        ref.write_bytes(PNG)
+        for preset, selected, mode in (("quality", "quality", "edit"), ("fast", "fast", "variation"),
+                                       ("edit", "quality", "edit"), (None, "fast", "variation")):
+            with mock.patch("wi.image_prompt.enhance", return_value="a cube") as enhance:
+                self.turn("a cube", preset, ref=str(ref), check=False, enhance=True)
+            enhance.assert_called_once_with(mock.ANY, "a cube", selected, mode=mode, model=None, size=None, cancel=None)
+            self.assertEqual(self.made[-1]["ref"], str(ref))
+
+    def test_unavailable_enhancement_uses_original_words_and_records_the_fallback(self):
+        progress = []
+        with mock.patch("wi.image_prompt.enhance", side_effect=WiError("image_prompt", "Unavailable")):
+            out = self.turn("a cube", enhance=True, check=False, progress=progress.append)
+        self.assertEqual([m["prompt"] for m in self.made], ["a cube"])
+        self.assertTrue(any("original prompt" in line for line in progress))
+        mark = self.requests("/prompt")[0]["body"]["metadata"]["wi"]
+        for result in (out, mark, self.c.direct(mark)):
+            self.assertIs(result["enhance_skipped"], True)
+            self.assertNotIn("rendered_prompt", result)
+
+    def test_stop_and_pause_during_enhancement_never_fall_through_to_rendering(self):
+        marker, cancel = self.dir / "paused", threading.Event()
+        self.configure(pause_file=str(marker), image_dir=str(self.pics))
+
+        def pause(*args, **kwargs):
+            marker.touch()
+            raise WiError("image_prompt", "Unavailable")
+
+        with mock.patch("wi.image_prompt.enhance", side_effect=WiError("image_failed", "Stopped")):
+            self.fails("image_failed", self.turn, "a cube", enhance=True)
+        with mock.patch("wi.image_prompt.enhance", side_effect=lambda *a, **kw: kw["cancel"].set() or "a cube"):
+            self.fails("image_failed", self.turn, "a cube", cancel=cancel, enhance=True)
+        with mock.patch("wi.image_prompt.enhance", side_effect=pause) as enhance:
+            self.fails("paused", self.turn, "a cube", enhance=True)
+            self.fails("paused", self.turn, "a cube", enhance=True)
+            enhance.assert_called_once()
+        self.assertEqual((self.made, self.requests("/prompt")), ([], []))
+
     def test_a_reference_is_passed_on_and_remembered(self):
         ref = self.dir / "ref.png"
         ref.write_bytes(PNG)
@@ -931,6 +991,21 @@ class Pictures(Case):
         self.assertEqual((mark["steps"], self.c.direct(mark)["steps"]), (13, 13))
         for bad in (True, "13", 4.5, -1, 61):
             self.assertNotIn("steps", self.c.direct(dict(mark, steps=bad)))
+
+    def test_local_style_is_bound_to_the_picture_and_not_sent_to_the_prompt_helper(self):
+        styled = {"lora": "0123456789abcdef", "lora_label": "Etching", "lora_strength": 1.15}
+        made = dict(self.generate("a fox\nSoft light."), **styled)
+        with mock.patch("wi.image.generate", return_value=made) as generate, \
+             mock.patch("wi.image_prompt.enhance", return_value=made["prompt"]) as enhance:
+            self.c.image_turn(self.id, "a fox", "quality", check=False, enhance=True, lora=styled["lora"], lora_strength=1.15)
+        enhance.assert_called_once_with(mock.ANY, "a fox", "quality", mode="generate", model=None, size=None, cancel=None, styled=True)
+        self.assertEqual(generate.call_args.args[0], made["prompt"])
+        self.assertEqual((generate.call_args.kwargs["lora"], generate.call_args.kwargs["lora_strength"]), (styled["lora"], 1.15))
+        mark = self.requests("/prompt")[0]["body"]["metadata"]["wi"]
+        self.assertEqual((mark["prompt"], mark["rendered_prompt"]), ("a fox", made["prompt"]))
+        self.assertEqual({k: self.c.direct(mark)[k] for k in styled}, styled)
+        for invalid in ({"lora": "/tmp/model"}, {"lora": []}, {"lora_strength": True}, {"lora_strength": 5}, {"lora_strength": None}):
+            self.assertNotIn("lora", self.c.direct({**mark, **invalid}))
 
     def test_pausing_during_generation_keeps_the_picture_without_starting_a_check(self):
         marker = self.dir / "paused"
@@ -1519,8 +1594,9 @@ class Chat(Case):
         ref.write_bytes(PNG)
         made = {"path": str(pics / "made.png"), "prompt": "a red cube", "preset": "quality", "size": "square", "width": 1024, "height": 1024, "seed": 7,
                 "seconds": 6.5, "retried": False, "unused_words": 2}
-        with mock.patch("wi.image.generate", return_value=made) as generate:
+        with mock.patch("wi.image.generate", return_value=made) as generate, mock.patch("wi.image_prompt.enhance") as enhance:
             code, out, _ = self.cli("--no-open", "--image", "--preset", "quality", "--ref", str(ref), "--strength", "0.6", "--no-check", "a red cube")
+        enhance.assert_not_called()
         self.assertEqual(code, 0)
         self.assertEqual((generate.call_args.args[:3], generate.call_args.kwargs["ref"], generate.call_args.kwargs["strength"]), (("a red cube", "quality", None), str(ref), 0.6))
         self.assertEqual(out.splitlines()[1:], [str(pics / "made.png"), "quality, 1024×1024, 6.5 s, seed 7", "The last 2 words were not used: this preset reads fewer."])

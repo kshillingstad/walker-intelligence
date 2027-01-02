@@ -7,16 +7,22 @@ from wi.result import OK, USAGE, WiError, emit, envelope, fail
 
 
 def inventory(env=None):
-    from wi import image
+    from wi import image, lora
     cfg = config.load(env)
     files, notes = model_preferences.candidates(env)
+    images = {p: image.preset_label(cfg, p) for p in image.presets(cfg)}
+    adapters = {p: [{k: item[k] for k in ("id", "label", "family", "strength", "trigger")} for item in items]
+                for p, items in lora.discover(cfg).items() if items}
     return {"library": cfg["model_library"], "chat": cfg["engine_models"],
             "import": [entry["label"] for entry in files],
-            "images": {p: image.preset_label(cfg, p) for p in image.presets(cfg)},
+            "images": images, "loras": adapters,
             "notes": [*cfg.get("library_notes", []), *notes]}
 
 
 def run(argv, prog="models"):
+    if list(argv) == ["receive-hf"]:
+        from wi import model_install
+        return model_install.receive()
     p = argparse.ArgumentParser(prog="wi models", description="Use installed weights and trusted caches. No upstream requests by default.")
     p.add_argument("action", choices=("list", "cache", "pull", "seed", "verify"), default="list", nargs="?")
     p.add_argument("target", nargs="?", help="For cache, choose ollama, hf or local. For transfers, use an Ollama tag, ideogram (4.6 Dev, noncommercial) or hf")
@@ -30,6 +36,11 @@ def run(argv, prog="models"):
     p.add_argument("--sha256")
     p.add_argument("--bytes", type=int)
     p.add_argument("--kind", choices=model_pull.FOLDERS)
+    p.add_argument("--family", help="Base model for --kind lora, e.g. flux1-dev")
+    p.add_argument("--as", dest="local_name", metavar="FILE", help="Local LoRA filename, e.g. watercolor.safetensors")
+    p.add_argument("--label", help="Display name for a LoRA pull")
+    p.add_argument("--trigger", help="Publisher's activation words for a LoRA pull")
+    p.add_argument("--strength", type=float, help="Initial strength for a LoRA pull (0.05 to 1.5)")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     op = "models." + args.action
@@ -42,6 +53,11 @@ def run(argv, prog="models"):
         pins = (args.repo, args.revision, args.file, args.sha256, args.bytes)
         if (args.target != "hf" or args.action == "cache") and any(v is not None for v in (*pins, args.kind)):
             raise WiError("invalid_argument", "Use the hf target with file options.", "", USAGE)
+        metadata = {k: getattr(args, k) for k in ("label", "trigger", "strength") if getattr(args, k) is not None}
+        if args.kind != "lora" and (args.family is not None or args.local_name is not None or metadata):
+            raise WiError("invalid_argument", "LoRA options require --kind lora.", "", USAGE)
+        if metadata and args.action != "pull":
+            raise WiError("invalid_argument", "Use --label, --trigger and --strength only when pulling a LoRA.", "", USAGE)
         hf = args.target in ("ideogram", "hf")
         seed_ollama = args.action == "seed" and not hf
         if seed_ollama and not args.allow_upstream:
@@ -55,7 +71,10 @@ def run(argv, prog="models"):
             lines = [f"Model folder  {result['library'] or 'not configured'}"]
             lines += [f"Chat          {name}" for name in result["chat"]]
             lines += [f"Import        {name}" for name in result["import"]]
-            lines += [f"Image         {name}  ({key})" for key, name in result["images"].items()]
+            for key, name in result["images"].items():
+                lines.append(f"Image         {name}  ({key})")
+                for item in result["loras"].get(key, []):
+                    lines.append(f"  LoRA        {item['label']}  ·  {item['strength']:g}  ({item['id']})")
             warnings = result["notes"]
         elif args.action == "cache":
             from wi import cache_catalog
@@ -78,9 +97,11 @@ def run(argv, prog="models"):
             else:
                 if not all(pins) or not args.kind:
                     raise WiError("invalid_argument", "Provide --kind, --repo, --file, --revision, --bytes and --sha256.", "", USAGE)
-                weights = [(args.kind, Path(args.file).name, *pins)]
+                name = Path(args.file).name if args.local_name is None else args.local_name
+                weights = [(args.kind, name, *pins)]
             mode = ("fetch" if args.allow_upstream else "get") if args.action == "pull" else args.action
-            result = [model_pull.transfer(cfg, item, mode=mode, auth=args.hf_auth) for item in weights]
+            result = [model_pull.transfer(cfg, item, mode=mode, auth=args.hf_auth,
+                                          family=args.family, metadata=metadata or None) for item in weights]
             lines = [f"{x['file']}  ·  {x['source']}" for x in result]
         elif args.action == "pull":
             from wi import engine, ollama_cache

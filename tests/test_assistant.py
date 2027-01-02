@@ -90,6 +90,76 @@ class Sidebar(unittest.TestCase):
         self.assertEqual([m.neighbour(rows, None, 1), m.neighbour(rows, "ses_gone", -1), m.neighbour([], None, 1)], ["ses_a", "ses_a", None])
 
 
+class TerminalAgents(unittest.TestCase):
+    SAMPLE = {"ref": "%3:0123456789abcdef", "provider": "claude", "session": "$2", "index": 1, "pane": "%3", "state": "open"}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.env = {"HOME": folder.name, "XDG_RUNTIME_DIR": folder.name}
+        with mock.patch.object(m, "COMFY"), mock.patch.dict(m.PLACES):
+            self.device = m.Engine(self.env)
+
+    def test_sidebar_visibility_is_opt_in_and_independent_of_other_preferences(self):
+        self.assertFalse(self.device.show_agents())
+        self.assertTrue(self.device.set_show_agents(True))
+        self.assertTrue(self.device.set_review(True))
+        self.assertTrue(self.device.show_agents())
+        self.assertTrue(self.device.set_show_agents(False))
+        self.assertEqual(m.kept_settings(self.env), {"review": True})
+        m.approval_file(self.env).write_text('{"show_agents": "true"}')
+        self.assertFalse(self.device.show_agents())
+
+    def test_sidebar_uses_activity_metadata_only(self):
+        item = dict(self.SAMPLE, title="private", command="private", state="alert")
+        with mock.patch("wi.tmux_agents.activity", return_value=[item, item]) as activity, mock.patch("wi.tmux.read", side_effect=AssertionError):
+            self.assertEqual(self.device.terminal_agents(), [{"ref": item["ref"], "title": "Claude Code",
+                                                             "detail": "Session 2 · Window 1 · %3", "state": "alert"}])
+            activity.assert_called_once_with(self.env)
+        for key, bad in (("pane", "%2"), ("ref", "invalid"), ("session", "$2\n"), ("index", True),
+                         ("index", -1), ("provider", []), ("provider", "sh"), ("state", "waiting")):
+            self.assertEqual(m.agent_rows([None, {**item, key: bad}]), [])
+        rows = [dict(item, provider="opencode", pane=f"%{i}", ref=f"%{i}:0123456789abcdef") for i in range(40)]
+        self.assertEqual(len(m.agent_rows(rows)), 32)
+
+    def test_unavailable_paused_or_discovery_disabled_with_no_tracked_agents_never_polls(self):
+        path = m.config.path(self.env)
+        path.parent.mkdir(parents=True)
+        with mock.patch("wi.tmux._call", side_effect=AssertionError):
+            for cfg in ({}, {"tmux_enabled": True, "pause_file": str(path)}, {"tmux_enabled": True, "tmux_discover_agents": False}):
+                path.write_text(json.dumps(cfg))
+                self.assertEqual(self.device.terminal_agents(), [])
+                with self.assertRaises(m.WiError) as stale:
+                    self.device.open_agent(self.SAMPLE["ref"])
+                self.assertEqual(stale.exception.code, "tmux_stale")
+                if not cfg.get("tmux_enabled") or cfg.get("pause_file"):
+                    with mock.patch("wi.projects.scan", side_effect=AssertionError), self.assertRaises(m.WiError):
+                        self.device.agent_projects()
+
+    def test_click_uses_verified_terminal_opener(self):
+        with mock.patch("wi.agent_terminal.open_agent") as opened:
+            self.assertIsNone(self.device.open_agent(self.SAMPLE["ref"]))
+            opened.assert_called_once_with(self.SAMPLE["ref"], self.env)
+
+    def test_launch_picker_scans_only_on_request_and_lists_only_existing_local_folders(self):
+        cfg = m.config.path(self.env)
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"tmux_enabled": true}')
+        repo = Path(self.env["HOME"]) / "side project"
+        repo.mkdir()
+        entries = [{"path": str(repo), "remote": "hidden"}, {"path": "https://example.org/remote"}, {"path": "."},
+                   {"path": str(cfg)}, {"path": str(repo / "missing")}, {"path": None}]
+        with mock.patch("wi.projects.scan", return_value=entries) as scan, mock.patch("wi.tmux_agents.activity", return_value=[]):
+            self.device.set_show_agents(True)
+            self.device.terminal_agents()
+            scan.assert_not_called()
+            self.assertEqual(self.device.agent_projects(), [("side project", str(repo))])
+            scan.assert_called_once_with(self.env)
+        with mock.patch("wi.agent_terminal.start_agent", return_value=self.SAMPLE["ref"]) as start:
+            self.assertEqual(self.device.start_agent("claude", str(repo)), self.SAMPLE["ref"])
+            start.assert_called_once_with("claude", str(repo), self.env)
+
+
 class Markdown(unittest.TestCase):
     def one(self, text):
         segments = m.segments(text)
@@ -1390,16 +1460,54 @@ class Pictures(unittest.TestCase):
                                        "image_runner_options": {"fast": {"reference_args": ["--steps", "8"]}}}))
             device = m.Engine(env)
             self.assertEqual((device.presets()["steps"], device.presets()["reference_steps"]), ({"fast": 4}, {"fast": 8}))
-            self.assertTrue(device.image_settings()["image_check"])
-            self.assertTrue(device.set_image_settings({"image_check": False}))
+            self.assertEqual(device.image_settings(), {"image_check": True, "image_enhance": True, "prompt_model": None,
+                                                       "image_shape": "auto", "image_preset": None})
+            self.assertTrue(device.set_image_settings({"image_check": False, "image_enhance": False, "prompt_model": "lab/other:9b"}))
             self.assertTrue(device.set_image_settings({"image_shape": "wide", "image_preset": "fast"}))
             self.assertTrue(device.set_approval("smart"))
             self.assertTrue(device.set_review(True))
-            self.assertEqual(m.Engine(env).image_settings(), {"image_check": False, "image_shape": "wide", "image_preset": "fast"})
-            m.approval_file(env).write_text('{"image_shape":"bad","image_check":"true","image_preset":"../../bad","host_grants":["example"]}')
+            self.assertEqual(m.Engine(env).image_settings(), {"image_check": False, "image_enhance": False, "prompt_model": "lab/other:9b",
+                                                              "image_shape": "wide", "image_preset": "fast"})
+            self.assertTrue(device.set_image_settings({"prompt_model": None}))
+            self.assertIsNone(m.Engine(env).image_settings()["prompt_model"])
+            style = {"lora": "a" * 16, "lora_strength": 0.65}
+            self.assertTrue(device.set_image_settings({"image_style": {**style, "path": "/private"}}))
+            self.assertEqual(m.Engine(env).image_settings()["image_style"], style)
+            self.assertNotIn("/private", m.approval_file(env).read_text())
+            self.assertTrue(device.set_image_settings({"image_style": {}}))
+            self.assertNotIn("image_style", m.Engine(env).image_settings())
+            for invalid in (None, "a", {**style, "lora": "../bad"}, {**style, "lora_strength": True},
+                            {**style, "lora_strength": 2.0}):
+                self.assertEqual(m.image_style(invalid), {})
+            m.approval_file(env).write_text(json.dumps({"image_shape": "bad", "image_check": "true", "image_enhance": 1, "prompt_model": "home@other:9b",
+                                                       "image_preset": "../../bad", "host_grants": ["example"]}))
             self.assertEqual(m.kept_settings(env), {})
             self.assertTrue(device.set_approval("ask"))
             self.assertEqual(json.loads(m.approval_file(env).read_text()), {"approval": "ask"})
+
+    def test_image_enhancement_honors_the_machine_default_until_changed_in_the_app(self):
+        with tempfile.TemporaryDirectory() as home:
+            cfg = Path(home) / "config.json"
+            cfg.write_text(json.dumps({"image_enhance": False}))
+            env = {"HOME": home, "WI_CONFIG": str(cfg)}
+            self.assertFalse(m.Engine(env).image_settings()["image_enhance"])
+            self.assertTrue(m.Engine(env).set_image_settings({"image_enhance": True}))
+            self.assertTrue(m.Engine(env).image_settings()["image_enhance"])
+
+    def test_retry_and_strip_use_the_rendered_prompt_while_the_bubble_keeps_the_request(self):
+        prompt = 'a cube labeled "A"'
+        rendered = prompt + "\nSoft side lighting."
+        messages = [self.direct("one", prompt, rendered_prompt=rendered)]
+        bubble, picture, check = m.view_items(messages)
+        self.assertEqual((bubble["text"], picture["rendered_prompt"]), (prompt, rendered))
+        self.assertEqual((check["request"]["text"], m.versions(messages)[0]["prompt"]), (rendered, rendered))
+
+    def test_skipped_enhancement_is_visible_and_replays_the_original_prompt(self):
+        messages = [self.direct("one", "a cube", enhance_skipped=True)]
+        _, picture, check = m.view_items(messages)
+        self.assertIn("original prompt used", picture["caption"])
+        self.assertNotIn("rendered_prompt", picture)
+        self.assertEqual((check["request"]["text"], m.versions(messages)[0]["prompt"]), ("a cube", "a cube"))
 
     def test_steps_follow_direct_retry_and_replay_only_in_range(self):
         for steps in (12, 1, 60, 0, True, 61, "8", None):

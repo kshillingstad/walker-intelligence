@@ -312,6 +312,11 @@ Only the graphical assistant can grant private host access.
 
 ### Images: `terminal.image`
 
+In Image mode, changes in **This chat** apply to the current conversation
+while the window is open. **Use as image defaults** saves your
+[image preferences](IMAGES.md#image-defaults) for new chats, overriding the
+configured starting values in the assistant.
+
 | Option | Type | Default | Config key | What it does |
 |---|---|---|---|---|
 | `terminal.image.backend` | one of "runner", "comfyui" | unset | `image_backend` | `runner` (a program per picture) or `comfyui` (a server). Unset: the runner when `runner` is set. |
@@ -325,7 +330,8 @@ Only the graphical assistant can grant private host access.
 | `terminal.image.presetOptions.<name>.promptWords` | positive integer | unset | `image_runner_options` | How many words this preset's text encoder reads; the result reports the rest as unused. |
 | `terminal.image.fast` | list of string | `[]` | `image_runner_presets` | Older spelling of `presets.fast`. |
 | `terminal.image.quality` | list of string | `[]` | `image_runner_presets` | Older spelling of `presets.quality`. |
-| `terminal.image.check` | boolean | unset | `image_check` | After a picture made directly in a conversation, ask its model once whether it matches. Default true. |
+| `terminal.image.enhance` | boolean | unset | `image_enhance` | In the assistant's Image mode, ask a local text model to [add visual details](IMAGES.md#prompt-enhancement) before rendering. Defaults to true. |
+| `terminal.image.check` | boolean | unset | `image_check` | Ask the chat model to check a finished picture against your request. Defaults to true on this device. Private hosts require a separate opt-in. |
 | `terminal.image.timeout` | integer between 10 and 3600 | unset | `image_timeout` | Seconds one picture may take. Default 300. |
 | `terminal.image.directory` | string | unset | `image_dir` | Where pictures are saved. Default `~/Pictures/wi`. |
 | `terminal.image.keepQuestionModel` | boolean | `true` | `image_keep_llm` | Try to keep Ollama loaded during generation. ComfyUI's quality preset always unloads it. |
@@ -419,7 +425,7 @@ Only the graphical assistant can grant private host access.
 | `project_roots` | `[]` | Where `wi projects` looks for git repositories. Empty: the home folder. |
 | `project_depth` | `6` | How deep it looks. |
 | `project_exclude` | `[]` | Path prefixes it skips. |
-| `engine_reasoning` | `"medium"` | Reasoning effort sent with each request: `none`, `low`, `medium`, `high`. |
+| `engine_reasoning` | `"medium"` | Default on-device reasoning effort. Accepts `none`, `low`, `medium` or `high`. Qwen 4 uses `low` for `medium`. Supported models offer [per-chat overrides](ASSISTANT.md#thinking-and-effort). |
 | `engine_temperature` | `0.6` | Sampling temperature sent with each request (0 to 2). The model's own default of 1.0 garbled tool calls more often. |
 
 ## Environment variables
@@ -443,7 +449,7 @@ The Zsh integration reads `WI_LEADER`, `WI_BIN` and `WI_MISSING_COMMAND`; see
 
 | File | Written by | Holds |
 |---|---|---|
-| `~/.config/wi/assistant.json` | the assistant window | Saved `approval` (`ask`, `smart` or `auto`) and `review` (Review picture prompts, off by default). |
+| `~/.config/wi/assistant.json` | the assistant window | Saved `approval` (`ask`, `smart` or `auto`), `review` (Review picture prompts, off by default) and any [image defaults](IMAGES.md#image-defaults) you explicitly save. |
 | `~/.config/wi/theme.json` | Home Manager or you | [Base16 colors](#window-colors) for the GTK windows. |
 | `~/.config/wi/instructions.md` | you | your own instructions for the assistant (`instructions_file`) |
 | `<engine_home>/opencode.json` | `wi`, each time the engine starts | the engine's generated configuration; edits are overwritten |

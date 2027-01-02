@@ -68,6 +68,50 @@ command reference.
 
 ## Follow coding agents in Activity
 
+In the chat sidebar, enable **Third-party agents** to see the same
+terminal sessions. The list is off by default. **Open** means the CLI is
+alive. **Bell** means a pane in its window rang the bell. Click a row to
+return to that pane. Turning the list off leaves the agents running.
+
+To start a fresh chat, choose **+** beside **Third-party agents**, pick
+Claude Code, Codex or OpenCode, then select a local project or **Browse…**.
+Check the full path before choosing **Start agent**. WI opens the CLI in a
+new window of a dedicated `wi-agents` session. A session with that name
+created outside WI is left alone. Each CLI must be installed on PATH.
+Sign in, type prompts and handle permission requests in the terminal.
+WI passes no chat transcript or command text. Each CLI can read the
+selected project and send data using its own account and settings.
+
+### Resume an existing conversation
+
+Choose **Third-party agents → + → Resume**. Search by title, folder or
+session ID and optionally filter to Claude Code or Codex. Select a result,
+check the original folder and choose **Resume session**. WI checks that
+the session is still available and unarchived, then runs
+[`claude --resume ID`](https://code.claude.com/docs/en/sessions) or
+[`codex resume ID`](https://developers.openai.com/codex/cli/reference/)
+in that folder. Use **New** to launch OpenCode.
+
+WI returns to an existing live pane it resumed for that session. It also
+checks Claude Code's local process registry to avoid a second writer.
+If you already have a conversation open elsewhere, switch back to it
+directly. WI cannot identify every external process by conversation ID.
+
+The list loads on demand. Codex uses its local SQLite index and checks
+that the saved session file still exists. Claude Code stores titles and
+folders alongside messages, so WI reads up to 64 KiB from each end of a
+local transcript and checks the archive marker. WI searches metadata
+only and saves no copy of these conversations. Unnamed sessions show a
+short ID. Missing project folders, subagents and cloud-only chats are
+excluded. The picker checks up to 2,000 recent Codex entries and 512 recent
+Claude Code files. Narrow the search to see results beyond the newest 50.
+
+### Other ways to start agents
+
+For a regular WI conversation in a project, use
+`wi chat --project /path/to/repo "Explain the build"`. The sidebar
+folder selection applies only to the new terminal agent.
+
 With tmux access enabled, start `opencode`, `codex` or `claude` yourself
 in any pane on WI's local tmux server. Activity automatically shows the
 CLI while it runs in the foreground, even in a detached session. Jobs

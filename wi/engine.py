@@ -6,7 +6,7 @@ The full provider list is checked at startup. Each host conversation needs an ex
 is chosen here and handed over in the environment: it is never on a command line, in a log or in any output.
 
 Measured on opencode 2.5.1: Ollama ignores `max_completion_tokens`, so the model sets maxTokensField (one thinking turn
-ran to 10,728 tokens without it); `reasoning_effort` only reaches the request from the model's `body`; a session
+ran to 10,728 tokens without it); `reasoning_effort` reaches the request in the model or selected variant's `body`; a session
 created with a title makes no second model call; events are never replayed, so a reader re-reads state after a drop.
 
 Models: every name in `engine_models` is offered under the one local provider through its large-context copy (see
@@ -124,6 +124,20 @@ def route(model):
     return model.get("provider", PROVIDER), model["id"] + (":local" if forwarded_ollama else "")
 
 
+def _efforts(model):
+    return [] if model.get("host") else list(agent.reasoning_choices(model["name"]))
+
+
+def _variants(name):
+    """OpenCode 2.5 sets effort on the model reference, not on the prompt."""
+    return [{"id": effort, "body": {"reasoning_effort": effort}} for effort in agent.reasoning_choices(name)]
+
+
+def _model_ref(chosen, effort=""):
+    provider, model_id = route(chosen)
+    return {"id": model_id, "providerID": provider, **({"variant": effort} if effort else {})}
+
+
 def host_binding(model):
     """Bind consent to the destination and tool policy shown in the connection prompt."""
     if model.get("host"):
@@ -150,7 +164,10 @@ def models(cfg):
     for item in local:
         base = item["name"]
         item["available"] = agent.known(base) in have and agent.known(agent.model_name(cfg, base)).casefold() not in blocked
-    return local + hosts.models(cfg)
+    listed = local + hosts.models(cfg)
+    for item in listed:
+        item["efforts"] = _efforts(item)
+    return listed
 
 
 def choose(cfg, name=None):
@@ -166,13 +183,16 @@ def choose(cfg, name=None):
 
 
 def named(cfg, raw):
-    """{"model", "model_label"} for opencode's {"id", "providerID"}: the configured name it is the copy of, else its own id."""
+    """Resolve the configured model name and label, including a recognized session effort override."""
     ident = raw.get("id") if isinstance(raw, dict) and isinstance(raw.get("id"), str) else ""
     provider = raw.get("providerID", PROVIDER) if isinstance(raw, dict) else PROVIDER
     found = next((m for m in configured(cfg) + hosts.configured(cfg) if route(m) == (provider, ident)), None)
     if not found and provider != PROVIDER:
         return {"model": "unavailable@" + clean(ident, True)[:128], "model_label": "Host unavailable"}
-    return {"model": found["name"] if found else clean(ident, True)[:128], "model_label": found["label"] if found else clean(ident, True)[:LABEL]}
+    result = {"model": found["name"] if found else clean(ident, True)[:128], "model_label": found["label"] if found else clean(ident, True)[:LABEL]}
+    if found and raw.get("variant") in _efforts(found):
+        result["effort"] = raw["variant"]
+    return result
 
 
 # ---- files and directories
@@ -328,11 +348,16 @@ def opencode_config(cfg, env):
     names = [m["id"] for m in configured(cfg)] or [agent.model_name(cfg)]
     pinned = {"providerID": PROVIDER, "model": names[0]}
 
-    def model(name):
-        return {"name": name, "capabilities": {"input": ["text", "image"], "output": ["text"]},
+    def model(name, *, local=True):
+        spec = {"name": name, "capabilities": {"input": ["text", "image"], "output": ["text"]},
                 "limit": {"context": cfg["agent_context"], "output": OUTPUT_TOKENS},
-                # Ollama ignores max_completion_tokens, and the amount of thinking is only settable from the model's own body.
                 "compatibility": {"maxTokensField": "max_tokens"}, "body": agent.local_model_body(cfg, name)}
+        if not local:
+            # Some forwarded models reject even a default reasoning effort.
+            spec["body"].pop("reasoning_effort")
+        elif variants := _variants(name):
+            spec["variants"] = variants
+        return spec
 
     def an_agent(description, writes, *, errand=False):
         rules = permissions(writes, ERRAND_READS if errand else None)
@@ -379,10 +404,7 @@ def opencode_config(cfg, env):
             result["policies"].append({"action": "provider.use", "resource": provider, "effect": "allow"})
             result["providers"][provider] = {"name": item["host_label"], "package": "aisdk:@ai-sdk/openai-compatible",
                                              "settings": {"baseURL": f"http://{HOST}:{item['port']}/v1"}, "models": {}}
-        spec = model(ident)
-        # Leave thinking to the host. Some chat models reject even a default reasoning effort.
-        spec["body"].pop("reasoning_effort")
-        result["providers"][provider]["models"][ident] = spec
+        result["providers"][provider]["models"][ident] = model(ident, local=False)
         if not item["tools"]:
             result["agents"]["chat-only"] = {"mode": "primary", "description": "Chat without tools",
                                              "system": "Answer from the conversation. You cannot use tools or inspect the device.",
@@ -683,8 +705,8 @@ def apply_model_changes(env=None):
             config.refuse_if_paused(cfg)
             if state["permission_version"] == permission_profile(cfg):
                 require_local(state, cfg["ollama_port"], cfg.get("engine_hosts"))
-                expected = {route(m) for m in configured(cfg) + hosts.configured(cfg)}
-                if Client(public(state), cfg).served() == expected:
+                expected = {route(m): _efforts(m) for m in configured(cfg) + hosts.configured(cfg)}
+                if Client(public(state), cfg).catalog() == expected:
                     return False
             with _model_lock(cfg, refresh=True):
                 if not _idle(state, folder, env):
@@ -711,8 +733,12 @@ def status(env=None):
            "provider": PROVIDER, "models": listed}
     if running:
         out.update(port=state["port"], pid=state["pid"], providers=providers(state))
+        catalog = {}
         with contextlib.suppress(WiError):             # started before the list was edited: it serves the old one until stopped
-            out["restart"] = state["permission_version"] != permission_profile(cfg) or Client(public(state), cfg).served() != {route(m) for m in listed}
+            catalog = Client(public(state), cfg).catalog()
+            out["restart"] = state["permission_version"] != permission_profile(cfg) or catalog != {route(m): m["efforts"] for m in listed}
+        for item in listed:
+            item["efforts"] = catalog.get(route(item), [])
     return out
 
 
@@ -974,7 +1000,8 @@ class Client:
     def _routing(self):
         """OpenCode chooses the provider from the session, not the prompt. Serialize changes and dispatch
         across WI clients using the private engine directory, including when the CLI and app run together."""
-        if not self.cfg.get("engine_hosts") and len(self.cfg.get("engine_models", ())) <= 1:
+        local = self.cfg.get("engine_models", ())
+        if not self.cfg.get("engine_hosts") and len(local) <= 1 and not any(map(agent.reasoning_choices, local)):
             yield
             return
         fd = os.open(self.cfg["engine_home"], os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -984,14 +1011,26 @@ class Client:
         finally:
             os.close(fd)
 
+    def catalog(self):
+        """Map each served route to the exact effort overrides advertised by this engine."""
+        result = {}
+        for m in data_of(self.call("GET", "/api/model")):
+            if not isinstance(m, dict) or not isinstance(m.get("providerID"), str) or not isinstance(m.get("id"), str):
+                continue
+            variants = m.get("variants")
+            expected = _variants(m["id"]) if m["providerID"] == PROVIDER and isinstance(variants, list) else []
+            result[m["providerID"], m["id"]] = [v["id"] for v in expected if v in variants]
+        return result
+
     def served(self):
         """The provider and model pairs the running server was started with."""
-        return {(m.get("providerID"), m.get("id")) for m in data_of(self.call("GET", "/api/model")) if isinstance(m, dict)}
+        return set(self.catalog())
 
     def models(self):
         """Offer only installed models that the running server knows at this exact endpoint."""
-        served = self.served()
+        served = self.catalog()
         return [{**m, "available": m["available"] and route(m) in served,
+                 "efforts": served.get(route(m), []),
                  "note": ("" if route(m) in served else "restart the engine") if m["available"] else m.get("note") or "not installed"}
                 for m in models(self.cfg)]
 
@@ -1007,16 +1046,40 @@ class Client:
             if not hosts.reachable(chosen):
                 raise WiError("host_offline", f"{chosen['label']} is unavailable.", "Check the private connection or choose a local model.", UNAVAILABLE)
 
-    def use(self, name=None, confirmed_host=None, *, image_only=False):
+    def _verify_selection(self, chosen, confirmed_host, effort):
+        if effort != "" and effort not in _efforts(chosen):
+            raise bad("This model does not offer that reasoning effort.")
+        self._verify_host(chosen, confirmed_host)
+        served = self.catalog()
+        if route(chosen) not in served:
+            raise WiError("engine_stale", f"The engine was started before {chosen['label']} was one of its models.", "Run: wi engine stop", UNAVAILABLE)
+        if effort and effort not in served[route(chosen)]:
+            raise WiError("engine_stale", "The running engine does not offer that reasoning effort.", "Apply model changes when idle.", UNAVAILABLE)
+
+    def use(self, name=None, confirmed_host=None, *, image_only=False, effort=""):
         """Only the on-device Ollama may create a context copy. A host receives inference requests only."""
         self._refuse_if_paused()
         chosen = choose(self.cfg, name)
-        self._verify_host(chosen, confirmed_host)
-        if route(chosen) not in self.served():
-            raise WiError("engine_stale", f"The engine was started before {chosen['label']} was one of its models.", "Run: wi engine stop", UNAVAILABLE)
+        self._verify_selection(chosen, confirmed_host, effort)
         if not image_only and not chosen.get("host"):
             agent.ensure_model(self.cfg, chosen["name"])
         return chosen
+
+    def set_effort(self, ident, effort):
+        """Change only an idle local chat's reasoning variant. An empty string restores the model default."""
+        self._refuse_if_paused()
+        with self._routing():
+            before = self.get(ident)
+            if before["running"]:
+                raise bad("Wait for this conversation to finish before changing effort.")
+            if before["provider"] != PROVIDER or before["kind"] != "chat" or before["agent"] != "assistant":
+                raise bad("Reasoning effort is available only for on-device chats.")
+            chosen = choose(self.cfg, before["model"])
+            if route(chosen) != (PROVIDER, before["model_id"]):
+                raise WiError("engine_stale", "This conversation's model is no longer configured.", "Select a model again.", UNAVAILABLE)
+            self._verify_selection(chosen, None, effort)
+            self._select(ident, chosen, "assistant", effort)
+            return {"effort": effort}
 
     def switch_model(self, ident, name, *, confirmed_host=None):
         """Pin both the provider and the tool policy, then verify what the engine actually selected."""
@@ -1025,7 +1088,6 @@ class Client:
             return self._switch(ident, chosen)
 
     def _switch(self, ident, chosen):
-        provider, model_id = route(chosen)
         before = self.get(ident)
         if before["running"]:
             raise bad("Wait for this conversation to finish before switching models.")
@@ -1034,11 +1096,16 @@ class Client:
         desired = "errand" if before["kind"] == "errand" else "assistant" if chosen.get("tools", True) else "chat-only"
         if before["agent"] != desired:
             self.call("POST", f"/api/session/{ident}/agent", {"agent": desired})
-        self.call("POST", f"/api/session/{ident}/model", {"model": {"id": model_id, "providerID": provider}})
-        now = self.get(ident)
-        if (now["provider"], now["model_id"], now["agent"]) != (provider, model_id, desired):
-            raise WiError("engine_failed", "The engine did not select the requested model and tools.", "Restart it if the model list was edited: wi engine stop")
+        now = self._select(ident, chosen, desired, "")
         return {"model": now["model"], "model_label": now["model_label"]}
+
+    def _select(self, ident, chosen, desired, effort):
+        self._refuse_if_paused()
+        self.call("POST", f"/api/session/{ident}/model", {"model": _model_ref(chosen, effort)})
+        now = self.get(ident, expected_effort=effort)
+        if (now["provider"], now["model_id"], now["agent"]) != (*route(chosen), desired):
+            raise WiError("engine_failed", "The engine did not select the requested model and tools.", "Restart it if the model list was edited: wi engine stop")
+        return now
 
     # -- conversations
 
@@ -1086,26 +1153,31 @@ class Client:
             out.append(item)
         return out
 
-    def get(self, ident):
+    def get(self, ident, *, expected_effort=None):
         """One conversation in the shape sessions() lists (its preview left empty)."""
         raw = data_of(self.call("GET", f"/api/session/{session_id(ident)}"), dict)
-        if not (isinstance(raw.get("id"), str) and SESSION.fullmatch(raw["id"])):
+        if raw.get("id") != ident:
             raise WiError("engine_failed", "The engine returned no conversation.")
         pinned = raw.get("model") if isinstance(raw.get("model"), dict) else {}
+        # OpenCode 2.5 returns the literal "default" for references with no variant.
+        if expected_effort is not None and pinned.get("variant", "default") != (expected_effort or "default"):
+            raise WiError("engine_failed", "The engine did not select the requested reasoning effort.")
         return {**self.session(raw, self.running()), "provider": pinned.get("providerID"), "model_id": pinned.get("id"), "agent": raw.get("agent")}
 
-    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, confirmed_host=None, image_only=False):
+    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, confirmed_host=None, image_only=False, effort=""):
         """A new conversation titled from `text` (nothing is sent yet) on `model`, a configured name (default: the
         first). Returns it as sessions() lists it.
 
-        It is read back and deleted again unless its endpoint, model and tool policy match.
+        It is read back and deleted again unless its endpoint, model, effort and tool policy match.
         A direct image can create a local session without an installed chat model. Sending
         to the model later still requires all the usual checks."""
         if agent not in AGENTS or kind not in KINDS:
             raise bad("Unknown agent or kind.")
         if image_only and (agent != "assistant" or kind != "chat"):
             raise bad("A direct picture needs a chat.")
-        chosen = self.use(model, confirmed_host, image_only=image_only)
+        if effort != "" and (agent != "assistant" or kind != "chat"):
+            raise bad("Reasoning effort is available only for on-device chats.")
+        chosen = self.use(model, confirmed_host, image_only=image_only, effort=effort)
         if chosen.get("host") and (agent != "assistant" or kind != "chat"):
             raise bad("Unattended errands stay on this device.")
         provider, model_id = route(chosen)
@@ -1114,23 +1186,23 @@ class Client:
         directory = directory or str(layout(self.cfg)["work"])
         if not (os.path.isabs(directory) and os.path.isdir(directory)):
             raise bad("There is no such folder to work in.")
-        reply = self.call("POST", "/api/session", {"agent": agent, "model": {"id": model_id, "providerID": provider},
+        reply = self.call("POST", "/api/session", {"agent": agent, "model": _model_ref(chosen, effort),
                                                    "location": {"directory": directory}, "title": title_of(text), "metadata": {"kind": kind}})
         ident = data_of(reply, dict).get("id")
         if not (isinstance(ident, str) and SESSION.fullmatch(ident)):
             raise WiError("engine_failed", "The engine did not create a conversation.")
         try:
-            made = self.get(ident)
+            made = self.get(ident, expected_effort=effort)
             verified = (made["provider"], made["model_id"], made["agent"]) == (provider, model_id, agent)
         except WiError:
             verified = False
         if not verified:
             with contextlib.suppress(WiError):
                 self.call("DELETE", f"/api/session/{ident}")
-            raise WiError("engine_not_local", "The conversation was discarded: its model or tools did not match.", "Nothing was sent.", UNAVAILABLE)
+            raise WiError("engine_not_local", "The conversation was discarded: its model, effort or tools did not match.", "Nothing was sent.", UNAVAILABLE)
         if agent != "chat-only" and not image_only:
             self.wait_for_tools(directory)
-        return {k: made[k] for k in ("id", "title", "updated", "preview", "running", "directory", "kind", "model", "model_label")}
+        return {k: made[k] for k in ("id", "title", "updated", "preview", "running", "directory", "kind", "model", "model_label", "effort") if k in made}
 
     def wait_for_tools(self, directory):
         """wi's tool server starts per folder and takes a second or two; a prompt sent before that has no tools."""
@@ -1217,8 +1289,9 @@ class Client:
     # -- pictures made directly
 
     def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None,
-                   seed=None, cancel=None, *, confirmed_host=None, steps=None, check_model=None):
-        """Make a picture from the user's exact words, without the model, and keep it in the conversation: the request and
+                   seed=None, cancel=None, *, confirmed_host=None, steps=None, check_model=None, enhance=False, prompt_model=None,
+                   lora=None, lora_strength=None):
+        """Make a picture, optionally adding visual detail with an on-device model. The original request and
         the picture become a message of the user's (waiting in the conversation's inbox until its next turn, which
         delivers it first), so it is in the history and the model sees it later. Then, unless `check` is False (default:
         image_check), the conversation's model is asked once whether the picture shows what was asked for.
@@ -1236,7 +1309,33 @@ class Client:
             if self.env is not None and self.svc.get("pid") and identity(self.env) != (self.svc["pid"], self.svc["port"]):
                 raise down("The engine changed. Reopen the chat and try again.")
             options = {"steps": steps} if steps is not None else {}
-            made = image.generate(prompt, preset, size, seed, env=self.env, progress=progress, ref=ref, strength=strength, cancel=cancel, **options)
+            if lora is not None or lora_strength is not None:
+                options.update(lora=lora, lora_strength=lora_strength)
+            rendered, skipped = prompt, False
+            if enhance:
+                from wi import image_prompt
+                self._refuse_if_paused()
+                cfg = config.load(self.env) if self.env is not None else self.cfg
+                names, edits = image.presets(cfg), image.edit_presets(cfg)
+                selected = image.default_preset(names) if preset is None else image.resolve_preset(preset, names, edits)
+                mode = "generate" if not ref else "edit" if selected in edits else "variation"
+                progress("Enhancing prompt on this device…")
+                try:
+                    rendered = image_prompt.enhance(cfg, prompt, selected, mode=mode, model=prompt_model, size=size, cancel=cancel,
+                                                    **({"styled": True} if lora else {}))
+                except WiError as error:
+                    if error.code != "image_prompt":
+                        raise
+                    skipped = True
+                    progress("Enhancement unavailable. Using your original prompt…")
+                self._refuse_if_paused()
+                if cancel and cancel.is_set():
+                    raise image.stopped()
+            made = image.generate(rendered, preset, size, seed, env=self.env, progress=progress, ref=ref, strength=strength, cancel=cancel, **options)
+            if rendered != prompt:
+                made = {**made, "prompt": prompt, "rendered_prompt": rendered}
+            if skipped:
+                made["enhance_skipped"] = True
             self.record(ident, made, ref)
             out = {"session": ident, **made, "check": None}
             if self.cfg["image_check"] if check is None else check:
@@ -1253,7 +1352,8 @@ class Client:
         """Queue the made picture as the user's message without starting the model. What wi needs to draw it again
         (preset, seed, the saved path, the reference) rides in the message's metadata, which the model never sees."""
         raw, kind, _ = picture(made["path"], IMAGE_BYTES)
-        about = {k: made[k] for k in ("prompt", "preset", "size", "seed", "steps", "seconds", "path", "strength", "unused_words") if k in made}
+        about = {k: made[k] for k in ("prompt", "rendered_prompt", "enhance_skipped", "preset", "size", "seed", "steps",
+                                      "seconds", "path", "strength", "unused_words", "lora", "lora_strength", "lora_label") if k in made}
         if ref is not None:
             about["reference"] = os.path.realpath(ref)
         body = {"text": f"Picture made directly ({made['preset']}, seed {made['seed']}, saved as {made['path']}): {made['prompt']}"[:TEXT_LIMIT],
@@ -1508,12 +1608,22 @@ class Client:
     def direct(self, mark):
         """What a directly made picture's message says about itself, for display: nothing in it is trusted. `path` is
         the saved original only while it is a file in the image folder; `reference` only while it is still a file."""
-        from wi.image import STEPS
+        from wi.image import LORA_ID, PROMPT_LIMIT, STEPS, valid_lora_strength
         text = lambda key, limit: clean(mark[key], True)[:limit] if isinstance(mark.get(key), str) else ""
         number = lambda key: mark[key] if isinstance(mark.get(key), (int, float)) and not isinstance(mark.get(key), bool) else None
         folder = os.path.realpath(os.path.expanduser(self.cfg["image_dir"]))
         path, ref = (os.path.realpath(mark[k]) if isinstance(mark.get(k), str) and os.path.isabs(mark[k]) else "" for k in ("path", "reference"))
+        rendered, prompt = mark.get("rendered_prompt"), mark.get("prompt")
+        enhanced = (isinstance(rendered, str) and isinstance(prompt, str) and 0 < len(prompt) < len(rendered) <= PROMPT_LIMIT
+                    and rendered.startswith(prompt) and "\0" not in rendered)
+        style = {}
+        if (isinstance(mark.get("lora"), str) and LORA_ID.fullmatch(mark["lora"])
+                and valid_lora_strength(mark.get("lora_strength"))):
+            style = {"lora": mark["lora"], "lora_strength": mark["lora_strength"], "lora_label": text("lora_label", 64)}
         return {"preset": text("preset", 32), "size": text("size", 16), "seed": number("seed"), "seconds": number("seconds"),
+                **style,
+                **({"rendered_prompt": shown(rendered, PROMPT_LIMIT)} if enhanced else {}),
+                **({"enhance_skipped": True} if mark.get("enhance_skipped") is True else {}),
                 "strength": number("strength"), "unused_words": number("unused_words"),
                 **({"steps": mark["steps"]} if type(mark.get("steps")) is int and STEPS[0] <= mark["steps"] <= STEPS[1] else {}),
                 "path": path if path.startswith(folder + "/") and os.path.isfile(path) else "",

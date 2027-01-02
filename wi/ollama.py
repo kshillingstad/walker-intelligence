@@ -2,6 +2,8 @@
 from http.client import HTTPConnection, HTTPException
 import json
 import re
+import socket
+import threading
 
 LIMITS = {"title": 80, "summary": 450, "next_step": 260}
 PROMPT = (
@@ -13,11 +15,39 @@ PROMPT = (
 )
 
 
-def _request(port, path, payload=None):
+class ModelBusy(ValueError):
+    """The selected model would displace another model."""
+
+
+def _request(port, path, payload=None, *, cancel=None):
     if not re.fullmatch(r"[0-9]{1,5}", str(port)) or not 1 <= int(port) <= 65535:
         raise ValueError("Choose a valid local Ollama port.")
-    conn = HTTPConnection("127.0.0.1", int(port), timeout=90 if path == "chat" else 3)
+    timeout = 90 if path == "chat" else 3
+    conn = HTTPConnection("127.0.0.1", int(port), timeout=3 if cancel is not None else timeout)
+    watcher = None
     try:
+        if cancel is not None:
+            if cancel.is_set():
+                raise ValueError("Request cancelled.")
+            conn.connect()
+            sock, finished = conn.sock, threading.Event()
+            sock.settimeout(timeout)
+
+            # Abort just this request, even if getresponse() or read() is blocked.
+            # No model unload or server-wide stop. The watcher ends with the request.
+            def watch():
+                while not finished.wait(0.1):
+                    if cancel.is_set():
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        break
+
+            if cancel.is_set():
+                raise ValueError("Request cancelled.")
+            watcher = threading.Thread(target=watch, daemon=True)
+            watcher.start()
         if payload is None:
             conn.request("GET", "/api/" + path)
         else:
@@ -32,6 +62,9 @@ def _request(port, path, payload=None):
     except (OSError, HTTPException, json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError("Local Ollama did not respond correctly. Check the service and retry.") from exc
     finally:
+        if watcher is not None and watcher.ident is not None:
+            finished.set()
+            watcher.join()
         conn.close()
 
 
@@ -59,7 +92,7 @@ def models(port):
     return sorted(set(result))
 
 
-def ask(port, model, system, text, schema, predict=320, context=4096):
+def ask(port, model, system, text, schema, predict=320, context=4096, *, cancel=None):
     """One structured, local-only chat turn. The reply is parsed JSON and still untrusted."""
     if model not in models(port):
         raise ValueError("Choose an installed local chat model.")
@@ -69,7 +102,7 @@ def ask(port, model, system, text, schema, predict=320, context=4096):
     if not _chat_capable(info):
         raise ValueError("This model cannot chat locally. Select another model.")
     if any(row.get("name") != model for row in _inventory(port, "ps")):
-        raise ValueError("Another model is loaded. Wait for it to unload or select that model.")
+        raise ModelBusy("Another model is loaded. Wait for it to unload or select that model.")
 
     payload = {
         "model": selector, "stream": False, "keep_alive": "5m",
@@ -82,7 +115,7 @@ def ask(port, model, system, text, schema, predict=320, context=4096):
     values = thinking.get("values") if isinstance(thinking, dict) else None
     if not thinking or (isinstance(values, list) and False in values):
         payload["think"] = False
-    result = _request(port, "chat", payload)
+    result = _request(port, "chat", payload, **({"cancel": cancel} if cancel is not None else {}))
     try:
         answer = json.loads(result["message"]["content"])
         if not isinstance(answer, dict):

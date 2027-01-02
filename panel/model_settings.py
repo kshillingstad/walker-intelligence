@@ -146,8 +146,20 @@ class ModelSettings(Gtk.Window):
                           None if fixed else lambda key=key: self.edit(key), host.get("backend", "ollama"), host["tool_models"])
         self.folder_button = button("Model folder…", self.library)
         self.actions.append(self.folder_button)
+        self.download_button = button("Add from Hugging Face…", self.add_download)
+        self.actions.append(self.download_button)
         self.actions.append(Gtk.Box(hexpand=True))
         self.actions.append(button("Close", self.close))
+
+    def add_download(self):
+        from panel.model_download import Download
+        from wi import config
+
+        def ready(cfg):
+            self.download_page = Download(self, cfg)
+            self.download_page.start()
+
+        self.run("Checking destinations…", lambda: config.load(self.env), ready)
 
     def library(self):
         self.page("Model folder", "Use a folder you trust. WI checks it when you open the pickers.")
@@ -158,7 +170,8 @@ class ModelSettings(Gtk.Window):
         line.append(self.path)
         line.append(button("Browse…", self.browse_folder))
         self.body.append(line)
-        self.body.append(label("Put single-file chat GGUFs in llm/ and image models in image/. Shared encoders and VAEs go in image/shared/."))
+        self.body.append(label("Put single-file chat GGUFs in llm/, image models in image/, encoders and VAEs in image/shared/, "
+                               "and style adapters in lora/<family>/."))
         self.body.append(label("Removing this folder stops discovery. Your files and imported Ollama models stay in place.", "muted"))
         self.actions.append(button("Back", self.overview))
         if root:
@@ -209,7 +222,7 @@ class ModelSettings(Gtk.Window):
         for note in notes:
             self.body.append(label(note, "muted"))
 
-    def confirm_import(self, entry):
+    def confirm_import(self, entry, *, expected_sha256=None):
         self.page("Import into Ollama?", SAVE_HINT)
         self.body.append(label(entry["label"], "title"))
         self.body.append(label(entry["path"], "mono"))
@@ -217,10 +230,10 @@ class ModelSettings(Gtk.Window):
                                "Import only trusted weights. Removing the folder or picker entry keeps that copy."))
         self.body.append(label("The new model will be available for on-device chat with your usual tool permissions."))
         self.actions.append(button("Cancel", self.close))
-        self.import_button = button("Import and add", lambda: self.import_model(entry), "suggested-action")
+        self.import_button = button("Import and add", lambda: self.import_model(entry, expected_sha256), "suggested-action")
         self.actions.append(self.import_button)
 
-    def import_model(self, entry):
+    def import_model(self, entry, expected_sha256=None):
         win = self.owner
         if win.jobs or win.running or win.remote_runs or win.switching or win.connecting:
             return self.message("Finish active work before importing.", True)
@@ -233,7 +246,8 @@ class ModelSettings(Gtk.Window):
             self.saved = True
             self.close()
             win.models_changed()
-        self.run("Importing…", lambda: profiles.import_candidate(self.env, self.inventory["user"], entry, progress), done)
+        self.run("Importing…", lambda: profiles.import_candidate(self.env, self.inventory["user"], entry, progress,
+                                                                 expected_sha256=expected_sha256), done)
 
     def card(self, title, port, models, fixed, edit, backend="ollama", tools=None):
         card = column(8, css_classes=["card"])

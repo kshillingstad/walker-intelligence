@@ -130,6 +130,7 @@
           hfRoot = "/srv/models/huggingface/hub";
         };
         terminal.image.presetOptions.fast.label = "Fast draft";
+        terminal.image.enhance = false;
         terminal.enabledQueries = ["docker.*" "!docker.memory"];
       };
       chatConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext chatting.xdg.configFile."wi/config.json".text);
@@ -168,6 +169,20 @@
       focusConfig = builtins.fromJSON focused.xdg.configFile."wi/config.json".text;
       refused = settings: builtins.any (each: !each.assertion) (evaluate (lib.recursiveUpdate {terminal.enable = true;} settings)).assertions;
       onDemandConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext onDemandTmux.xdg.configFile."wi/config.json".text);
+      installer = evaluate {
+        terminal.enable = true;
+        terminal.modelInstallers.studio = {
+          sshHost = "studio-models";
+          port = 11436;
+        };
+        terminal.modelCache.hfRoot = "/srv/hub";
+        terminal.modelReceiver = {
+          library = "/srv/models";
+          repositories = ["example/repo"];
+          sha256 = [];
+        };
+      };
+      installConfig = builtins.fromJSON (builtins.unsafeDiscardStringContext installer.xdg.configFile."wi/config.json".text);
       browsing = evaluate {
         terminal = {
           enable = true;
@@ -296,6 +311,19 @@
       assert !(builtins.fromJSON terminal.xdg.configFile."wi/config.json".text ? agent_enabled);
       assert !lib.hasInfix "Open ComfyUI" asked.xdg.configFile."elephant/menus/intelligence.lua".text;
       assert lib.hasInfix "Stop ComfyUI" studio.xdg.configFile."elephant/menus/intelligence.lua".text;
+      assert !(chatConfig ? model_installers) && !(chatConfig ? model_receiver);
+      assert installConfig.model_installers.studio == {
+        port = 11436;
+        ssh_host = "studio-models";
+      };
+      assert installConfig.model_receiver == {
+        library = "/srv/models";
+        repositories = ["example/repo"];
+        sha256 = [];
+        allow_upstream = false;
+        import_gguf = false;
+        max_bytes = 34359738368;
+      };
       assert lib.hasInfix "pausefile = \"~/.state/paused\"" studio.xdg.configFile."elephant/menus/intelligence.lua".text;
       assert (builtins.fromJSON studio.xdg.configFile."wi/config.json".text).agent_base_model == "base:9b";
       assert !(terminal.xdg.configFile ? "elephant/menus/answer.lua");
@@ -332,6 +360,7 @@
         hf_root = "/srv/models/huggingface/hub";
       };
       assert chatConfig.image_runner_options.fast == {label = "Fast draft";};
+      assert chatConfig.image_enhance == false;
       assert chatConfig.enabled == ["docker.*" "!docker.memory"];
       assert theme chatting == null;
       assert theme (desktop {terminal.enable = true;}) == null;

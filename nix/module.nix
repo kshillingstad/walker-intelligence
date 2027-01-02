@@ -136,6 +136,20 @@
         hf_root = term.modelCache.hfRoot;
       };
     }
+    // lib.optionalAttrs (term.modelInstallers != {}) {
+      model_installers = lib.mapAttrs (_: entry: {
+        ssh_host = entry.sshHost;
+        inherit (entry) port;
+      }) term.modelInstallers;
+    }
+    // lib.optionalAttrs (term.modelReceiver != null) {
+      model_receiver = {
+        inherit (term.modelReceiver) library repositories sha256;
+        allow_upstream = term.modelReceiver.allowUpstream;
+        import_gguf = term.modelReceiver.importGguf;
+        max_bytes = term.modelReceiver.maxBytes;
+      };
+    }
     // lib.optionalAttrs (term.image.startCommand != []) {comfyui_start = term.image.startCommand;}
     // lib.optionalAttrs (term.image.stopCommand != []) {comfyui_stop = term.image.stopCommand;}
     // lib.optionalAttrs (term.image.url != null) {comfyui_url = term.image.url;}
@@ -143,6 +157,7 @@
     // lib.optionalAttrs (term.image.runner != null) {image_runner = term.image.runner;}
     // lib.optionalAttrs (imagePresets != {}) {image_runner_presets = imagePresets;}
     // lib.optionalAttrs (imageOptions != {}) {image_runner_options = imageOptions;}
+    // lib.optionalAttrs (term.image.enhance != null) {image_enhance = term.image.enhance;}
     // lib.optionalAttrs (term.image.check != null) {image_check = term.image.check;}
     // lib.optionalAttrs (term.assistant.approval != null) {assistant_approval = term.assistant.approval;}
     // lib.optionalAttrs term.assistant.focus {assistant_focus = true;}
@@ -374,6 +389,50 @@ in {
     };
     terminal = {
       enable = lib.mkEnableOption "the headless wi command. Independent of the Walker menus";
+      modelInstallers = lib.mkOption {
+        default = {};
+        description = "Optional SSH installers keyed by registered server ID. Only matching local ports are eligible.";
+        type = lib.types.attrsOf (lib.types.submodule {
+          options = {
+            sshHost = lib.mkOption {
+              type = lib.types.strMatching "[A-Za-z0-9][A-Za-z0-9_.-]{0,127}";
+              description = "Trusted SSH alias for wi models receive-hf on this server.";
+            };
+            port = lib.mkOption {
+              type = lib.types.ints.between 1024 65535;
+              description = "Local forwarded inference port of this registered server.";
+            };
+          };
+        });
+      };
+      modelReceiver = lib.mkOption {
+        default = null;
+        description = "Opt in to wi models receive-hf over SSH. Requires a local terminal.modelCache.hfRoot.";
+        type = lib.types.nullOr (lib.types.submodule {
+          options = {
+            library = lib.mkOption {
+              type = lib.types.str;
+              description = "Absolute path of an existing model folder on this server.";
+            };
+            repositories = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              description = "Exact Hugging Face owner/repository pairs accepted by this server.";
+            };
+            sha256 = lib.mkOption {
+              type = lib.types.nullOr (lib.types.listOf (lib.types.strMatching "[a-f0-9]{64}"));
+              default = null;
+              description = "Optionally restrict approved repositories to these exact file digests. An empty list denies all.";
+            };
+            allowUpstream = lib.mkEnableOption "user-approved public downloads on a cache miss";
+            importGguf = lib.mkEnableOption "explicit GGUF imports into the server's local Ollama";
+            maxBytes = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 34359738368;
+              description = "Maximum bytes per received model file.";
+            };
+          };
+        });
+      };
       modelCache = lib.mkOption {
         default = null;
         description = "Optional sources for explicit model listings and pulls. No background downloads.";
@@ -504,6 +563,15 @@ in {
             }
           '';
           description = "The menu label, reference picture settings and prompt length of each preset in `presets`.";
+        };
+        enhance = lib.mkOption {
+          type = lib.types.nullOr lib.types.bool;
+          default = null;
+          description = ''
+            Default for Enhance prompt in the assistant's Image mode. An on-device Ollama model
+            adds visual detail before generation. Defaults to true. Saving image defaults in
+            the app overrides this setting for new chats.
+          '';
         };
         check = lib.mkOption {
           type = lib.types.nullOr lib.types.bool;

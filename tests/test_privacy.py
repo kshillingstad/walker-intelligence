@@ -191,6 +191,20 @@ class Privacy(unittest.TestCase):
         self.assertEqual(self.delete("images"), {"removed": {"images": 1}, "warnings": []})
         self.assertFalse(side.exists())
 
+    def test_styled_image_prompts_remain_wipeable_without_the_png_or_model(self):
+        style = {"lora": "a" * 16, "lora_label": "Ink", "lora_strength": 0.8}
+        good, unknown = [], []
+        for seed, extra in enumerate(({"steps": 12}, style, {**style, "steps": 24}, {"steps": True},
+                                      {"lora": "b" * 16}, {**style, "lora": "../other"}, {**style, "lora_strength": 0})):
+            png, side = self.runner_pair(seed)
+            png.unlink()
+            self.write(side, {**json.loads(side.read_text()), **extra})
+            (good if seed < 3 else unknown).append(side)
+        self.assertEqual(self.preview()["groups"]["images"]["count"], len(good))
+        self.delete("images")
+        self.assertTrue(all(p.exists() for p in unknown))
+        self.assertFalse(any(p.exists() for p in good))
+
     def test_failed_sidecar_unlink_can_be_retried(self):
         png, side = self.runner_pair()
         unlink = os.unlink

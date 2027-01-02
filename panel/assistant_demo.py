@@ -34,7 +34,8 @@ docker ps --format '{{.Names}}  {{.Ports}}' | sort
 def fake_models():
     """Made-up models: a default, one whose label tries markup and control characters, and one that is not installed."""
     model = lambda name, label, **more: {"name": name, "id": name + "-32k", "label": label, "default": False, "available": True, "note": "", **more}
-    return [model("example:9b", "Example", default=True), model("lab/other:9b", "Other <b>lab</b>\x1b[31m\nmodel"),
+    return [model("example:9b", "Example", default=True, efforts=["none", "medium"]),
+            model("lab/other:9b", "Other <b>lab</b>\x1b[31m\nmodel", efforts=["low", "medium", "high"]),
             model("absent:1b", "absent:1b", available=False, note="not installed")]
 
 
@@ -134,15 +135,23 @@ class FakeClient:
 
     def switch_model(self, ident, name):
         self.find(ident).update(self.chosen(name))
+        self.find(ident).pop("effort", None)
         self.calls.append(("switch", ident, name))
         return self.chosen(name)
 
-    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, image_only=False):
+    def set_effort(self, ident, effort):
+        self.find(ident)["effort"] = effort
+        self.calls.append(("effort", ident, effort))
+        return {"effort": effort}
+
+    def create(self, text, agent="assistant", directory=None, kind="chat", model=None, *, image_only=False, effort=""):
         if image_only:
             self.calls.append(("image_only", True))
         self.count += 1
         made = {"id": f"ses_made{self.count}", "title": engine.title_of(text), "updated": time.time(), "preview": "", "running": False, "directory": "/tmp/example", "kind": kind,
                 "remote": False, **self.chosen(model)}
+        if effort:
+            made["effort"] = effort
         self.listing.insert(0, made)
         self.threads[made["id"]] = []
         self.calls.append(("create", text, made["model"]))
@@ -264,12 +273,15 @@ class FakeClient:
         return dict(asked)
 
     def image_turn(self, ident, prompt, preset=None, size=None, ref=None, strength=None, check=None, progress=None,
-                   seed=None, cancel=None, *, steps=None, check_model=None):
+                   seed=None, cancel=None, *, steps=None, check_model=None, enhance=False, prompt_model=None,
+                   lora=None, lora_strength=None):
         """A picture made directly, the way the engine records one: the user's message with the picture, then wi's
         question and the model's verdict ("mismatch" when the words say blue: the stand-in picture never is)."""
         session, progress = self.find(ident), progress or (lambda text: None)
         self.calls.append(("image", ident, prompt, preset, size, ref, strength))
         self.calls.append(("image_options", check, steps))
+        if enhance:
+            self.calls.append(("enhance", prompt_model, prompt))
         if check:
             self.calls.append(("check_model", check_model))
         if seed is not None:
@@ -283,6 +295,11 @@ class FakeClient:
         png(path, 200, 200)
         direct = {"preset": preset or "fast", "size": size or "square", "seed": n if seed is None else seed, "seconds": 0.4, "strength": strength, "unused_words": None,
                   "path": str(path), "reference": ref or "", "had_reference": bool(ref)}
+        if enhance:
+            direct["rendered_prompt"] = prompt + "\nSoft side lighting."
+        if lora:
+            self.calls.append(("lora", lora, lora_strength))
+            direct.update(lora=lora, lora_strength=lora_strength, lora_label="Ink")
         if steps is not None:
             direct["steps"] = steps
         self.threads[ident].append({"id": f"msg_pic{n}", "role": "user", "time": time.time(), "direct": direct, "parts": [
@@ -344,8 +361,48 @@ class FakeEngine:
         # stops by itself.
         self.focus, self.stop_on_pause, self.elsewhere, self.ends, self.recording, self.note = False, 0.0, None, None, None, ""
         self.named = None
-        self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None}
+        self.agents_enabled = False
+        self.agents = [{"title": "Claude Code", "detail": "Session 1 · Window 3 · %4", "state": "alert", "ref": "%4:" + "a" * 16},
+                       {"title": "Codex", "detail": "Session 2 · Window 1 · %7", "state": "open", "ref": "%7:" + "c" * 16}]
+        self.image_options = {"image_check": True, "image_shape": "auto", "image_preset": None,
+                              "image_enhance": True, "prompt_model": None}
         PLACES.update(work=str(self.folder / "wi-work"), pictures=str(self.folder))
+
+    def show_agents(self):
+        return self.agents_enabled
+
+    def set_show_agents(self, on):
+        self.agents_enabled = on
+        return True
+
+    def terminal_agents(self):
+        self.heard.append("list-agents")
+        return list(self.agents)
+
+    def open_agent(self, ref):
+        self.heard.append(("open-agent", ref))
+
+    def agent_projects(self):
+        return [("example", "/work/example"), ("website", "/work/website")]
+
+    def start_agent(self, provider, directory):
+        self.heard.append(("start-agent", provider, directory))
+        return "%9:" + "a" * 16
+
+    def agent_sessions(self):
+        self.heard.append("saved-agents")
+        return [
+            dict(provider="codex", title="Fix the preview build", directory="/work/website",
+                 id="00000001-1234-4000-8000-000000000001", updated=1766085600),
+            dict(provider="claude", title="Plan the desktop release", directory="/work/example",
+                 id="00000002-1234-4000-8000-000000000002", updated=1765980000),
+            dict(provider="codex", title="Add keyboard shortcuts", directory="/work/example",
+                 id="00000003-1234-4000-8000-000000000003", updated=1765770000),
+        ]
+
+    def resume_agent(self, provider, ident, directory):
+        self.heard.append(("resume-agent", provider, ident, directory))
+        return "%10:" + "b" * 16
 
     def paused(self):
         return self.is_paused
@@ -418,12 +475,17 @@ class FakeEngine:
 
     def presets(self):
         return {"names": ["fast", "quality", "sketch"], "default": "fast",
+                "loras": {"fast": [{"id": "a" * 16, "label": "Ink", "strength": 0.8, "trigger": "ink lines"}]},
                 "labels": {"fast": "FLUX.1 Schnell · Fast", "quality": "FLUX.1 Dev · Quality"},
                 "steps": {"fast": 4, "quality": 20}, "reference_steps": {"fast": 8, "quality": 20},
                 "strength": {"fast": 0.75, "quality": 0.8, "sketch": None}}
 
     def image_settings(self):
         return dict(self.image_options)
+
+    def preview_prompt(self, text, preset, **options):
+        self.heard.append(("preview", text, preset, options["model"], options["mode"]))
+        return text + "\nSoft side lighting."
 
     def set_image_settings(self, changes):
         self.image_options.update(changes)

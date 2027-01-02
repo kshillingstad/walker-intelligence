@@ -66,12 +66,35 @@ def known(name):
     return name if ":" in name else name + ":latest"
 
 
+def _family(name):
+    # Strip a namespace, tag, and WI's context suffix (also used on untagged models).
+    return re.sub(r"-[0-9]+k$", "", name.rsplit("/", 1)[-1].split(":", 1)[0].casefold())
+
+
+def reasoning_choices(name):
+    """OpenAI-compatible effort strings for known local Ollama renderers.
+
+    Boolean renderers use 'none' for off and any nonzero effort for on. Offer a
+    single on setting for those, and no override for models we can't identify.
+    """
+    family = _family(name)
+    if family == "qwen4":
+        return ("none", "low", "high", "xhigh")
+    if family == "gpt-oss":
+        return ("low", "medium", "high")
+    # Some Qwen 3 releases have separate thinking-only and instruct-only weights.
+    if family == "qwen3" and re.search(r"[-:](?:instruct|thinking)(?:[-:]|$)", name, re.I):
+        return ()
+    if family in ("qwen3", "qwen3.5", "qwen3.5-abliterated", "gemma4"):
+        return ("none", "medium")
+    return ()
+
+
 def local_model_body(cfg, name):
     # Ollama's Qwen 4 renderer has no medium. Use low for interactive latency,
     # and keep "none" since /v1/chat/completions translates it to false.
     effort = cfg["engine_reasoning"]
-    family = name.rsplit("/", 1)[-1].split(":", 1)[0].casefold()
-    if effort == "medium" and re.fullmatch(r"qwen4(?:-[0-9]+k)?", family):
+    if effort == "medium" and _family(name) == "qwen4":
         effort = "low"
     return {"reasoning_effort": effort, "temperature": cfg["engine_temperature"]}
 

@@ -279,7 +279,7 @@ def folder_info(env):
     return files, available, notes + cfg.get("library_notes", [])
 
 
-def import_candidate(env, user, entry, progress=None):
+def import_candidate(env, user, entry, progress=None, *, expected_sha256=None):
     """Only the explicit Import action registers a file with the local service."""
     from wi import gguf_library
     if user != _load(env) or not user.get("library"):
@@ -291,7 +291,7 @@ def import_candidate(env, user, entry, progress=None):
     tag = entry["name"]
     proposed = {**user, "local": {**user["local"], tag: entry["label"]}}
     validate(proposed, env)
-    gguf_library.import_file(Path(user["library"]), tag, cfg["ollama_port"], progress=progress)
+    gguf_library.import_file(Path(user["library"]), tag, cfg["ollama_port"], progress=progress, expected_sha256=expected_sha256)
     save(proposed, env, expected=user)
 
 

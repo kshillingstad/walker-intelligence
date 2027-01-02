@@ -129,6 +129,123 @@ class ModelSettings(unittest.TestCase):
         self.win.library_changed.assert_not_called()
         self.assertFalse(self.settings.exists())
 
+    def download(self):
+        """Open the download form against a synthetic Hub and a disposable model library."""
+        from wi import model_url
+        self.library = Path(self.env["HOME"]) / "library"
+        self.library.mkdir()
+        profiles.save({"library": str(self.library)}, self.env)
+        self.pins = [dict(repo="test/sample", revision="c" * 40, file=name, sha256="f" * 64, size=10**9)
+                     for name in ("chat.gguf", "styles/ink.safetensors")]
+        self.inspect = self.enterContext(mock.patch.object(model_url, "inspect_url", return_value=self.pins))
+        self.pull = self.enterContext(mock.patch.object(model_url, "download"))
+        dialog = self.open()
+        dialog.download_button.emit("clicked")
+        page = dialog.download_page
+        page.url.set_text("https://huggingface.co/test/sample")
+        self.inspect.assert_not_called()
+        return dialog, page
+
+    def test_hub_inspection_and_download_are_separate_and_cache_first(self):
+        dialog, page = self.download()
+        page.target.set_selected(1)
+        self.assertFalse(page.inspect_button.get_sensitive())
+        page.url.emit("activate")
+        self.inspect.assert_not_called()
+        page.target.set_selected(0)
+        page.inspect_button.emit("clicked")
+        self.inspect.assert_called_once_with(page.url.get_text(), self.env)
+        self.pull.assert_not_called()
+        self.assertFalse(page.download_button.get_sensitive())
+        page.kind.set_selected(1)
+        page.name.set_text("../outside.gguf")
+        self.assertFalse(page.download_button.get_sensitive())
+        page.upstream.set_active(True)
+        page.file_picker.set_selected(1)
+        self.assertFalse(page.upstream.get_active())
+        page.kind.set_selected(1)
+        self.assertFalse(page.download_button.get_sensitive())  # Chat requires GGUF.
+        page.kind.set_selected(4)
+        self.assertTrue(page.styles.get_visible())
+        self.assertFalse(page.download_button.get_sensitive())
+        page.family.set_selected(1)
+        page.trigger.set_text("ink drawing")
+        self.pull.return_value = {"file": "ink.safetensors", "path": "/example/ink.safetensors"}
+        page.download_button.emit("clicked")
+        self.pull.assert_called_once_with(self.pins[1], "lora", expected=page.cfg, allow_upstream=False, name="ink.safetensors",
+                                          family=page.family.get_selected_item().get_string(),
+                                          metadata={"trigger": "ink drawing"}, env=self.env)
+        self.win.library_changed.assert_called_once()
+        self.assertIn("ink.safetensors", dialog.note.get_text())
+
+    def test_downloaded_gguf_needs_a_second_action_before_import(self):
+        dialog, page = self.download()
+        path = self.library / "llm" / "chat.gguf"
+        file = {"name": "wi-file-abc", "label": "Chat", "path": str(path), "size": 100}
+        self.pull.return_value = {"file": path.name, "path": str(path)}
+        with mock.patch.object(profiles, "candidates", return_value=([file], [])), mock.patch.object(profiles, "import_candidate") as register:
+            page.inspect_button.emit("clicked")
+            page.kind.set_selected(1)
+            page.upstream.set_active(True)
+            page.download_button.emit("clicked")
+            self.assertIs(self.pull.call_args.kwargs["allow_upstream"], True)
+            register.assert_not_called()
+            self.assertEqual(dialog.title_label.get_text(), "Import into Ollama?")
+            dialog.import_button.emit("clicked")
+            register.assert_called_once()
+            self.assertEqual(register.call_args.kwargs["expected_sha256"], self.pins[0]["sha256"])
+
+    def test_hub_file_replaced_before_import_never_reaches_ollama(self):
+        dialog, page = self.download()
+        path = self.library / "llm" / "chat.gguf"
+        path.parent.mkdir()
+        key = b"general.architecture"
+        header = struct.pack("<4sIQQQ", b"GGUF", 3, 1, 1, len(key)) + key + struct.pack("<IQ", 8, 5) + b"llama"
+        path.write_bytes(header + bytes(100_000))
+        self.pull.return_value = {"file": path.name, "path": str(path)}
+        with mock.patch("wi.gguf_library._request") as ollama:
+            page.inspect_button.emit("clicked")
+            page.kind.set_selected(1)
+            page.download_button.emit("clicked")
+            dialog.import_button.emit("clicked")
+            self.assertIn("approved download", dialog.note.get_text())
+            ollama.assert_not_called()
+        self.win.models_changed.assert_not_called()
+
+    def test_hub_back_and_retry_keep_the_form_but_never_the_old_pin(self):
+        dialog, page = self.download()
+        page.inspect_button.emit("clicked")
+        dialog.actions.get_first_child().emit("clicked")
+        self.assertEqual(page.url.get_text(), "https://huggingface.co/test/sample")
+        page.url.set_text("https://huggingface.co/test/missing")
+        self.inspect.side_effect = WiError("hub_invalid", "No files.")
+        page.inspect_button.emit("clicked")
+        self.assertEqual(dialog.note.get_text(), "No files.")
+        self.pull.assert_not_called()
+
+    def test_server_download_requires_its_own_installer_and_never_falls_back(self):
+        with mock.patch("wi.model_install.targets", return_value={"fixed": "private-ssh"}) as targets, \
+                mock.patch("wi.model_install.install") as install:
+            dialog, page = self.download()
+            page.target.set_selected(1)
+            self.assertIn("private-ssh", page.location.get_text())
+            page.inspect_button.emit("clicked")
+            page.kind.set_selected(1)
+            self.assertTrue(page.import_gguf.get_visible())
+            self.assertFalse(page.import_gguf.get_active())
+            targets.return_value = {}
+            page.download_button.emit("clicked")
+            self.assertTrue(dialog.note.has_css_class("error"))
+            install.assert_not_called()
+            targets.return_value = {"fixed": "private-ssh"}
+            install.return_value = {"file": "chat.gguf", "tag": "chat:1", "advertised": False}
+            page.import_gguf.set_active(True)
+            page.download_button.emit("clicked")
+            self.assertEqual(install.call_args.args[1], "fixed")
+            self.assertTrue(install.call_args.kwargs["import_gguf"])
+            self.assertIn("chat:1", dialog.note.get_text())
+            self.pull.assert_not_called()
+
     def test_chat_file_requires_explicit_confirmation_from_folder_and_picker(self):
         root = Path(self.env["HOME"]) / "library"
         (root / "llm").mkdir(parents=True)
@@ -153,7 +270,7 @@ class ModelSettings(unittest.TestCase):
             self.win.running.clear()
             register.assert_not_called()
             dialog.import_button.emit("clicked")
-            register.assert_called_once_with(root, entry["name"], 11434, progress=mock.ANY)
+            register.assert_called_once_with(root, entry["name"], 11434, progress=mock.ANY, expected_sha256=None)
             self.assertEqual(self.ui.model.Engine.model_files(self.win.backend), [])
             self.assertEqual(config.load(self.env)["engine_models"], ["base", entry["name"]])
             self.assertTrue(path.is_file())

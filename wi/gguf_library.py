@@ -217,7 +217,7 @@ def _chunks(stream, size, progress, status):
         yield chunk
 
 
-def import_file(root, name, port, progress=None):
+def import_file(root, name, port, progress=None, *, expected_sha256=None):
     """Hash and copy one selected GGUF on a worker. A progress callback can return False to cancel."""
     if type(port) is not int or not 1024 <= port <= 65535:
         raise WiError("gguf_port", "Configure the on-device Ollama port first.", "", USAGE)
@@ -243,6 +243,8 @@ def import_file(root, name, port, progress=None):
                 checksum.update(chunk)
             verify()
             digest = checksum.hexdigest()
+            if expected_sha256 is not None and digest != expected_sha256:
+                raise WiError("gguf_changed", "The selected GGUF no longer matches the approved download.")
             if _matches(port, name, digest):
                 return name
             blob = "blobs/sha256:" + digest
