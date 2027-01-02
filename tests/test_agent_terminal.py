@@ -12,7 +12,7 @@ class AgentTerminal(unittest.TestCase):
         self.env = {"HYPRLAND_INSTANCE_SIGNATURE": "fixture"}
         self.ref = "%3:0123456789abcdef"
         self.row = dict(ref=self.ref, pane="%3", window="@2", session="$1", pid=42)
-        self.resolve = self.enterContext(patch("wi.tmux_agents", create=True)).resolve
+        self.resolve = self.enterContext(patch.object(terminal.tmux_agents, "resolve"))
         self.resolve.return_value = self.row
         self.clients = self.enterContext(patch.object(terminal.tmux, "clients", return_value={"$1": [135]}))
         self.select = self.enterContext(patch.object(terminal.tmux, "_call"))
