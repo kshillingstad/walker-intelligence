@@ -177,10 +177,54 @@ option is null and the config key keeps its default.
 
 | Option | Type | Default | Config key | What it does |
 |---|---|---|---|---|
-| `terminal.ollama.port` | port | unset | `ollama_port` | Port of the local Ollama. Required for chat and local work. |
+| `terminal.ollama.port` | port | `11435` for the managed service, otherwise unset | `ollama_port` | Port of the local Ollama. Required for chat and local work. |
 | `terminal.ollama.model` | string | `""` | `ollama_model` | An installed Ollama model: the assistant's default unless `terminal.agent.baseModel` or `terminal.assistant.models` say otherwise. |
 | `terminal.ollama.auto` | boolean | `false` | `ollama_auto` | Let `wi query` use the local model to interpret questions without `--think`. |
+| `terminal.ollama.service.enable` | boolean | `false` | | Run Ollama as a local systemd user service and install its CLI. |
+| `terminal.ollama.service.gpu` | boolean | `false` | | Enable GPU acceleration for the managed service. CPU is the default. |
+| `terminal.ollama.service.gpuBackend` | `"cuda"` or `"vulkan"` | `"cuda"` | | Select a backend when `gpu` is enabled. |
 | `terminal.modelCache` | submodule | unset | `model_cache` | Optional [Ollama registry and Hugging Face cache](MODELS.md#optional-model-cache) for `wi models cache` and `wi models pull`. |
+
+#### Run Ollama with Home Manager
+
+If you already run Ollama, set `port` and `model` and configure acceleration
+on that server. WI leaves the service, CLI and `OLLAMA_HOST` alone by default.
+
+To have WI run Ollama locally, import the [Home Manager module](SETUP.md#install)
+and use these settings. Remove any existing `wi-ollama` unit definition
+before switching. Choose an unused port above 1023 if 11435 is taken.
+
+```nix
+programs.workstation-intelligence.terminal = {
+  enable = true;
+  ollama = {
+    model = "qwen3.5:4b";
+    service = {
+      enable = true;
+      gpu = true; # CUDA on NVIDIA. Set false for CPU.
+      # gpuBackend = "vulkan";
+    };
+  };
+};
+```
+
+The host supplies the GPU driver and must allow the required CUDA packages
+for NVIDIA. The service listens on loopback and disables Ollama cloud features.
+The CLI and WI use the same port. You choose when to download the model.
+
+After applying Home Manager, start a new shell and run the following commands.
+Adjust the port and model to match your configuration.
+
+```sh
+systemctl --user restart wi-ollama
+export OLLAMA_HOST=127.0.0.1:11435
+ollama pull qwen3.5:4b
+ollama run qwen3.5:4b "Say hello"
+ollama ps
+```
+
+Check the **PROCESSOR** column while the model is loaded to see how much
+runs on the GPU.
 
 ### The engine: `terminal.assistant`
 

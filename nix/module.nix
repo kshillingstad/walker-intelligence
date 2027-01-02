@@ -212,6 +212,7 @@
 in {
   # The project was renamed. No alias: a configuration that still sets the old namespace fails with this message.
   imports = [
+    ./ollama.nix
     (lib.mkRemovedOptionModule ["programs" "walker-intelligence"]
       "The project is now Workstation Intelligence: set programs.workstation-intelligence instead (same options), and rename the flake input to workstation-intelligence.")
   ];
@@ -424,23 +425,6 @@ in {
           Use embeddingSocket to match unfamiliar phrasings to a query. Rules are always
           tried first and remain the fallback when the server is absent.
         '';
-      };
-      ollama = {
-        port = lib.mkOption {
-          type = lib.types.nullOr lib.types.port;
-          default = null;
-          description = "Local Ollama port for explicit `wi query --think` and `wi explain --deep` requests.";
-        };
-        model = lib.mkOption {
-          type = lib.types.str;
-          default = "";
-          description = "Installed local model used for those explicit requests.";
-        };
-        auto = lib.mkOption {
-          type = lib.types.bool;
-          default = false;
-          description = "Ask the local model for every question instead of only with --think. It loads on the discrete GPU on demand.";
-        };
       };
       image = {
         backend = lib.mkOption {
