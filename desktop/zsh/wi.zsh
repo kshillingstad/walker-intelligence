@@ -106,6 +106,7 @@ if [[ -o interactive && -o zle && -z ${_wi_loaded-} ]]; then
   _wi_show() {
     setopt localoptions extendedglob noksharrays noshwordsplit
     local entry=$_wi_candidates[_wi_index] kind label text lead body rest
+    local -a words
     kind=${entry%%$'\t'*}
     rest=${entry#*$'\t'}
     label=${rest%%$'\t'*}
@@ -113,7 +114,10 @@ if [[ -o interactive && -o zle && -z ${_wi_loaded-} ]]; then
     lead=${_wi_orig%%[^[:space:]]*}
     body=${_wi_orig#$lead}
     case $kind in
-      typo) BUFFER=$lead$text${body#${${(z)body}[1]}} ;;
+      typo)
+        words=(${(z)body})
+        BUFFER=$lead$text${body#$words[1]}
+        ;;
       run) BUFFER="$text $body" ;;
       *) BUFFER=$text ;;
     esac
